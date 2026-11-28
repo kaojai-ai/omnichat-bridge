@@ -105,10 +105,12 @@ Optional conversation fields: `open_url`, `participants`.
 
 Optional message fields: `sender_account_id`, `recipient_account_id`,
 `text`, `media_url`, `provider_type`, `provider_content`, `command_id`,
-`client_message_id`.
+`client_message_id`. A LINE Personal attachment uploaded through the Omnichat
+media API also includes the exact `media_storage_key` returned by completion.
 
-`provider_content` is the original provider message body for
-`type: "unsupported"`. Receiver retention and size handling are target-server responsibilities.
+`provider_content` carries provider-specific data. For unsupported LINE
+Personal messages, it carries a bounded reason, filename, and preview text
+when available. Receiver retention and size handling are target-server responsibilities.
 
 `capture_method` is one of `network_observer`, `poll`, `realtime_socket`, or
 `history_recovery`.
