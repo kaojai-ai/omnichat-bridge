@@ -248,7 +248,18 @@ async function handle(message) {
     return {
       ok: result.status === "accepted", ...(result.provider_message_id ? { provider_message_id: result.provider_message_id } : {}),
       dispatch_started: result.status !== "not_dispatched", uncertain: result.status === "uncertain", retryable: false,
-      execution_stage: result.stage, ...(result.status !== "accepted" ? { error: result.code, error_code: result.code } : {}),
+      execution_stage: result.stage,
+      ...(result.status !== "accepted" ? {
+        error: result.code,
+        error_code: result.code,
+        diagnostics: {
+          diagnostic_version: 1,
+          provider: "line_personal",
+          operation: "send",
+          stage: result.stage,
+          ...(result.provider_code ? { native_error_code: result.provider_code } : {}),
+        },
+      } : {}),
     };
   })();
   value.replyInFlight = task;

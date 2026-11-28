@@ -21,6 +21,10 @@ const PROVIDER_CODES = new Set([
   "E2EE_RECEIVER_NOT_ALLOWED", "E2EE_PRIMARY_NOT_SUPPORT", "MUST_REFRESH_V3_TOKEN",
 ]);
 
+export function isLineProviderErrorCode(code) {
+  return PROVIDER_CODES.has(code);
+}
+
 function notify(onStage, stage) {
   // Diagnostic observers must not interrupt or retry a send.
   try { onStage?.(stage); } catch { /* Only diagnostic presentation failed. */ }
@@ -32,7 +36,7 @@ function failure(status, stage, error, signal) {
   const providerCode = error?.data?.code;
   return {
     status, stage, code,
-    ...(PROVIDER_CODES.has(providerCode) ? { provider_code: providerCode } : {}),
+    ...(isLineProviderErrorCode(providerCode) ? { provider_code: providerCode } : {}),
   };
 }
 

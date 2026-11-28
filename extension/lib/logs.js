@@ -1,3 +1,5 @@
+import { isLineProviderErrorCode } from "./provider-text-send.js";
+
 export const LOG_RETENTION_MS = 2 * 24 * 60 * 60_000;
 export const MAX_LOG_BYTES = 4 * 1024 * 1024;
 const FAILURE_RESERVE_BYTES = MAX_LOG_BYTES / 4;
@@ -41,10 +43,10 @@ export function sanitizeSendDiagnostics(input) {
   if (!input || typeof input !== "object" || Array.isArray(input) || input.diagnostic_version !== 1) return undefined;
   const result = { diagnostic_version: 1 };
   const enums = {
-    provider: ["shopee", "line_oa"],
+    provider: ["shopee", "line_oa", "line_personal"],
     confirmation_source: ["send_response", "history"],
     operation: ["initialize", "upload", "send", "confirm", "poll", "recovery"],
-    stage: ["preparation", "storage", "tab_selection", "bridge_verification", "provider_dispatch", "media_download", "upload_grant", "upload_transfer", "upload_report", "upload_processing", "native_send", "confirmation", "history_fetch", "history_persistence", "history_completeness", "checkpoint_load", "checkpoint_save", "bootstrap_save", "history_backfill", "history_window", "provider_identity", "conversation_list_fetch", "poll_batch_persist", "poll_cursor_save", "recovery_batch_persist", "history_backfill_save", "cursor_save", "history_window_save", "scan_checkpoint_save"],
+    stage: ["preparation", "encryption", "storage", "tab_selection", "bridge_verification", "provider_dispatch", "media_download", "upload_grant", "upload_transfer", "upload_report", "upload_processing", "native_send", "confirmation", "history_fetch", "history_persistence", "history_completeness", "checkpoint_load", "checkpoint_save", "bootstrap_save", "history_backfill", "history_window", "provider_identity", "conversation_list_fetch", "poll_batch_persist", "poll_cursor_save", "recovery_batch_persist", "history_backfill_save", "cursor_save", "history_window_save", "scan_checkpoint_save"],
     error_name: ["Error", "TypeError", "AbortError", "TimeoutError", "SyntaxError"],
     response_format: ["json", "non_json", "empty", "unreadable"],
     surface: ["new-webchat", "webchat", "seller-centre"],
@@ -66,7 +68,10 @@ export function sanitizeSendDiagnostics(input) {
   }
   const nativeCodes = new Set(["bad_request", "invalid_request", "invalid_argument", "validation_error", "invalid_parameter", "invalid_params", "param_error", "illegal", "unauthorized", "forbidden", "not_found", "conflict", "rate_limited", "too_many_requests", "internal_error", "service_unavailable", "unknown_error"]);
   if (typeof input.native_error_code === "string") {
-    if (/^-?\d{1,12}$/.test(input.native_error_code) || nativeCodes.has(input.native_error_code.toLowerCase())) {
+    const knownCode = input.provider === "line_personal"
+      ? isLineProviderErrorCode(input.native_error_code)
+      : /^-?\d{1,12}$/.test(input.native_error_code) || nativeCodes.has(input.native_error_code.toLowerCase());
+    if (knownCode) {
       result.native_error_code = input.native_error_code;
     } else {
       result.provider_code_present = true;
