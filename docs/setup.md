@@ -60,6 +60,11 @@ without LINE Letter Sealing when LINE explicitly requests it during group
 member-key lookup. Other encryption errors stop the send. Include only groups
 whose owners have approved unsealed sends.
 
+LINE Personal uses the scoped `api_url` for signed media upload grants and
+uploads bytes directly to KaoJai storage. Supported images are limited to
+10 MiB. Videos, audio and files are limited to 25 MiB each. If an attachment
+cannot be processed, the message appears as unsupported in KaoJai.
+
 | Field | Meaning |
 | --- | --- |
 | `events_url` | HTTPS batch receiver; its path is server-defined. |

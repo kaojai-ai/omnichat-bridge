@@ -5,7 +5,9 @@ import { BaseClient } from "@evex-dev/linejs/base";
 import QRCode from "qrcode";
 import { createBrowserFetch } from "./lib/line-personal-fetch.js";
 import { personalSessionStorage } from "./lib/line-personal-storage.js";
-import { personalTextMessage } from "./lib/line-personal-message.js";
+import { personalMessage } from "./lib/line-personal-message.js";
+import { uploadPersonalMedia } from "./lib/line-personal-media.js";
+import { OMNICHAT_MEDIA_LIMITS } from "./lib/omnichat-media-upload.js";
 import { sendPersonalText } from "./lib/provider-text-send.js";
 import { personalCommandClient } from "./lib/line-personal-command.js";
 import { createPersonalProfiles } from "./lib/line-personal-profiles.js";
@@ -42,7 +44,8 @@ function changed() { try { port.postMessage({ kind: "provider_state_changed" });
 async function configured(value = session) {
   const stored = await readStorage([STORAGE.config, STORAGE.consent]);
   if (!value?.base.profile?.mid || !hasLocalConsent(stored[STORAGE.consent])) return undefined;
-  return stored[STORAGE.config]?.accounts?.find((account) => account.provider === "line_personal" && account.provider_account_id === value.base.profile.mid);
+  return stored[STORAGE.config]?.accounts?.find((account) =>
+    account.provider === "line_personal" && account.provider_account_id === value.base.profile.mid && account.enabled !== false);
 }
 function status() {
   const verified = Boolean(session?.ready && session.base.profile?.mid && active(session));
@@ -64,17 +67,43 @@ async function account() {
   await chrome.runtime.sendMessage({ type: "accounts_detected", provider: "line_personal", accounts: [result] });
   return { ok: true, accounts: [result] };
 }
-async function queue(value, raw, captureMethod) {
+async function queue(value, raw, captureMethod, captureSignal = value.controller.signal) {
   if (!active(value)) throw new DOMException("Connection stopped", "AbortError");
-  if (!await configured(value)) throw new Error("ACCOUNT_NOT_CONFIGURED");
+  const config = await configured(value);
+  if (!config) throw new Error("ACCOUNT_NOT_CONFIGURED");
   if (raw.from === value.base.profile.mid && value.replyInFlight) await value.replyInFlight;
-  const normalized = await personalTextMessage(value.base, raw, value.base.profile.mid, captureMethod);
+  const normalized = await personalMessage(value.base, raw, value.base.profile.mid, captureMethod, async (media, kind) => {
+    const signal = AbortSignal.any([value.controller.signal, captureSignal, AbortSignal.timeout(20_000)]);
+    const assertUploadScope = async () => {
+      const current = await configured(value);
+      signal.throwIfAborted();
+      if (!active(value) || !current || current.tenant_id !== config.tenant_id ||
+        current.api_url !== config.api_url || current.events_url !== config.events_url ||
+        current.hmac_secret !== config.hmac_secret) throw new Error("LINE_PERSONAL_MEDIA_SCOPE_CHANGED");
+    };
+    try {
+      await assertUploadScope();
+      const client = personalCommandClient(value.base, signal, {
+        maxObsBytes: OMNICHAT_MEDIA_LIMITS[kind] + 65_536,
+      });
+      const storedMedia = await uploadPersonalMedia(client, media, kind, config, signal, assertUploadScope);
+      if (storedMedia) return storedMedia;
+    } catch {
+      // A failed attachment remains visible as an unsupported message.
+    }
+    if (captureSignal.aborted) captureSignal.throwIfAborted();
+    if (active(value)) void chrome.runtime.sendMessage({
+      type: "record_log", area: "provider", level: "warn", event: "personal_media_unavailable",
+      details: { provider: "line_personal", capture_method: captureMethod },
+    }).catch(() => {});
+  });
   const message = await value.profiles.enrich(normalized, value.base.profile.mid);
   if (!message || !active(value)) return;
   const correlation = receipts.get(message.id);
   if (correlation) message.client_message_id = correlation;
   const result = await chrome.runtime.sendMessage({ type: "queue_messages", provider: "line_personal", messages: [message], flush: true });
   if (!result?.ok || result.latest_cursor?.message_id !== message.id) throw new Error("MESSAGE_QUEUE_UNAVAILABLE");
+  return true;
 }
 function requestLinePersonalAccess() {
   return chrome.permissions.request({ origins: permissionPatterns(LINE_PERSONAL_ORIGINS) });
@@ -199,6 +228,9 @@ async function history(value, signal) {
   const reader = personalCommandClient(value.base, signal);
   const boxes = await reader.talk.getMessageBoxes({ messageBoxListRequest: { minChatId: "0", maxChatId: "0", activeOnly: false, messageBoxCountLimit: 10, withUnreadCount: false, lastMessagesPerMessageBoxCount: 25 }, syncReason: "INTERNAL" });
   const conversations = Array.isArray(boxes) ? boxes : boxes?.messageBoxes ?? [];
+  const reportProgress = () => {
+    try { port.postMessage({ kind: "provider_sync_activity", ...value.historyRequest }); } catch {}
+  };
   let recovered = 0;
   for (const box of conversations.slice(0, 10)) {
     if (!active(value)) break;
@@ -206,11 +238,12 @@ async function history(value, signal) {
     const mid = box.id ?? box.mid;
     if (typeof mid !== "string") continue;
     const messages = box.lastMessages?.length ? box.lastMessages : await reader.talk.getRecentMessagesV2({ messageBoxId: mid, messagesCount: 25 });
+    reportProgress();
     for (const raw of (Array.isArray(messages) ? messages : messages?.messages ?? []).slice(-25)) {
       signal.throwIfAborted();
-      await queue(value, raw, "history_recovery"); recovered++;
+      if (await queue(value, raw, "history_recovery", signal)) recovered++;
+      reportProgress();
     }
-    try { port.postMessage({ kind: "provider_sync_activity", ...value.historyRequest }); } catch {}
   }
   const result = { ok: true, recovered, total_conversations: Math.min(conversations.length, 10), completed_conversations: Math.min(conversations.length, 10) };
   return result;
