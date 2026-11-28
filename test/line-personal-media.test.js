@@ -92,3 +92,42 @@ test("scope changes after staging prevent completion", async () => {
   }), /account disabled/);
   assert.deepEqual(actions, ["grant", "upload"]);
 });
+
+test("unsealed images use trusted provider references and fall back only after 404", async () => {
+  const { downloadPersonalMedia } = await import("../extension/lib/line-personal-media.js");
+  const calls = [];
+  const client = {
+    fetch: async (url) => {
+      calls.push(url.pathname);
+      if (url.pathname.endsWith("/original")) throw Object.assign(new Error("not found"), { httpStatus: 404 });
+      return new Response("synthetic image");
+    },
+    obs: {
+      async downloadMessageData({ messageId }) {
+        calls.push(messageId);
+        throw Object.assign(new Error("not found"), { httpStatus: 404 });
+      },
+      async downloadObjectForService({ obsPath, oid }) {
+        calls.push(obsPath, oid);
+        return new Blob(["object bytes"]);
+      },
+    },
+  };
+  const source = { DOWNLOAD_URL: "https://obs.line-apps.com/r/talk/m/original",
+    PREVIEW_URL: "https://obs.line-apps.com/r/talk/m/preview" };
+  assert.equal(await (await downloadPersonalMedia(client, { contentMetadata: source }, "image", "42")).text(), "synthetic image");
+  assert.deepEqual(calls.splice(0), ["/r/talk/m/original", "/r/talk/m/preview"]);
+  const alternate = { DOWNLOAD_URL: "https://invalid.example/r/talk/m/123", SID: "image", OID: "object-1" };
+  assert.equal(await (await downloadPersonalMedia(client, { contentMetadata: alternate }, "image", "42")).text(), "object bytes");
+  assert.deepEqual(calls, ["42", "talk/image", "object-1"]);
+});
+
+test("sealed attachments never try the plaintext download references", async () => {
+  const { downloadPersonalMedia } = await import("../extension/lib/line-personal-media.js");
+  const raw = { chunks: [1], contentMetadata: { DOWNLOAD_URL: "https://obs.line-apps.com/r/talk/m/42" } };
+  const client = { obs: { async downloadMediaByE2EE(message) {
+    assert.equal(message, raw);
+    return new Blob(["decrypted image"]);
+  } } };
+  assert.equal(await (await downloadPersonalMedia(client, raw, "image", "42")).text(), "decrypted image");
+});

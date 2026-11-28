@@ -21,14 +21,43 @@ async function detectMediaType(blob, kind) {
   }
 }
 
+function obsImageUrl(value) {
+  if (typeof value !== "string" || value.length > 4_096) return;
+  try {
+    const url = new URL(value);
+    if (url.origin === "https://obs.line-apps.com" && !url.username && !url.password
+      && !url.hash && url.pathname.startsWith("/r/")) return url;
+  } catch { /* Ignore malformed or foreign provider references. */ }
+}
+
+export async function downloadPersonalMedia(client, raw, mediaType, messageId) {
+  if (raw.chunks?.length) return client.obs.downloadMediaByE2EE(raw);
+  if (mediaType !== "image") return client.obs.downloadMessageData({ messageId });
+  const metadata = raw.contentMetadata;
+  const full = obsImageUrl(metadata?.DOWNLOAD_URL);
+  const preview = obsImageUrl(metadata?.PREVIEW_URL);
+  try {
+    return full ? await (await client.fetch(full)).blob() : await client.obs.downloadMessageData({ messageId });
+  } catch (error) {
+    if (error?.httpStatus !== 404) throw error;
+    if (preview && preview.href !== full?.href) return (await client.fetch(preview)).blob();
+    if (typeof metadata?.SID === "string" && /^[a-zA-Z0-9_-]{1,32}$/.test(metadata.SID)
+      && typeof metadata?.OID === "string" && /^[a-zA-Z0-9_.-]{1,256}$/.test(metadata.OID)
+      && metadata.OID !== "." && metadata.OID !== ".."
+      && (metadata.SID !== "m" || metadata.OID !== messageId)) {
+      return client.obs.downloadObjectForService({ obsPath: `talk/${metadata.SID}`, oid: metadata.OID });
+    }
+    if (full) return client.obs.downloadMessageData({ messageId });
+    throw error;
+  }
+}
+
 export async function uploadPersonalMedia(client, raw, mediaType, config, signal, assertUploadScope) {
   const messageId = String(raw.id);
   if (!/^\d{1,32}$/.test(messageId)) return;
   const limit = OMNICHAT_MEDIA_LIMITS[mediaType];
   if (Number(raw.contentMetadata?.FILE_SIZE) > limit) return;
-  const blob = raw.chunks?.length
-    ? await client.obs.downloadMediaByE2EE(raw)
-    : await client.obs.downloadMessageData({ messageId });
+  const blob = await downloadPersonalMedia(client, raw, mediaType, messageId);
   if (!blob?.size || blob.size > limit) return;
   const contentType = await detectMediaType(blob, mediaType);
   if (!contentType) return;
