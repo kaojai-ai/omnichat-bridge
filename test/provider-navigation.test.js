@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activateProvider, selectableProviders } from "../extension/lib/provider-navigation.js";
+import { activateProvider } from "../extension/lib/provider-navigation.js";
 
 const personal = {
   id: "line_personal", chatUrl: "chrome-extension://own/line-personal.html",
@@ -23,11 +23,8 @@ function browser(tabs = []) {
   } };
 }
 
-test("Personal navigation requires configuration while existing providers remain selectable", async () => {
-  assert.deepEqual(selectableProviders([shopee, oa, personal], null), [shopee, oa]);
-  assert.deepEqual(selectableProviders([shopee, oa, personal], config), [shopee, oa, personal]);
+test("missing provider cannot be opened", async () => {
   const h = browser();
-  await assert.rejects(activateProvider(personal, null, h.api), /not configured/);
   await assert.rejects(activateProvider(null, config, h.api), /not configured/);
   assert.deepEqual(h.calls, []);
 });
@@ -75,17 +72,14 @@ test("existing website providers keep their default URL when creating a tab", as
 });
 
 
-test("hidden features unlock Personal setup without an account", async () => {
+test("Personal setup opens without an account", async () => {
   const setup = { features: { line_personal: true }, accounts: [] };
-  assert.deepEqual(selectableProviders([personal], setup), []);
-  assert.deepEqual(selectableProviders([shopee, oa, personal], setup, true), [shopee, oa, personal]);
   const h = browser();
-  await assert.rejects(activateProvider(personal, setup, h.api), /not configured/);
-  await activateProvider(personal, setup, h.api, true);
+  await activateProvider(personal, setup, h.api);
   assert.deepEqual(h.calls, [["query", {}], ["create", { url: personal.chatUrl, active: true }]]);
   const existing = { id: 12, windowId: 3, active: false, url: personal.chatUrl };
   const reuse = browser([existing]);
-  await activateProvider(personal, setup, reuse.api, true);
+  await activateProvider(personal, setup, reuse.api);
   assert.deepEqual(reuse.calls, [["query", {}], ["update", 12, { active: true }], ["window", 3, { focused: true }]]);
 });
 

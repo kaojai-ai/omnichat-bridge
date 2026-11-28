@@ -1,14 +1,8 @@
 import { hasRegionalShopeePermission, regionalShopeeOrigins } from "./regional-permissions.js";
 
-export function selectableProviders(adapters, config, hiddenFeatures = false) {
-  return adapters.filter((adapter) => adapter.id !== "line_personal"
-    || hiddenFeatures
-    || config?.accounts?.some((account) => account.provider === "line_personal"));
-}
-
 /** Prefer an already-active provider tab; never create a duplicate on lookup failure. */
-export async function activateProvider(adapter, config, browser, hiddenFeatures = false) {
-  if (!adapter || !selectableProviders([adapter], config, hiddenFeatures).length) throw new Error("Provider is not configured.");
+export async function activateProvider(adapter, config, browser) {
+  if (!adapter) throw new Error("Provider is not configured.");
   const accounts = (config?.accounts ?? []).filter(candidate => candidate.provider === adapter.id && candidate.enabled !== false);
   const origins = regionalShopeeOrigins({ accounts }).map(origin => `${origin}/*`);
   // Request seller sites before looking up tabs, while Chrome still has the click.

@@ -27,7 +27,7 @@ function harness({ provider = "shopee", action = "sync", unknown = false, freshA
     progressArea: {}, status: { classList: { remove() {} } },
     logPopup() {}, diagnosticErrorDetails: () => ({}),
     renderDashboard() {}, setStatusAppearance() {}, openConfig() {},
-    hiddenFeatures: false, isProviderChatTab, activateProvider: async adapter => activations.push(adapter.id),
+    isProviderChatTab, activateProvider: async adapter => activations.push(adapter.id),
     accountOrigins: config => config.accounts,
     requestTargetPermission: config => { permissionScopes.push(Array.from(config.accounts, account => account.provider_account_id)); return true; },
     checkTargetPermission: () => new Promise(resolve => { finishPermission = resolve; }),
