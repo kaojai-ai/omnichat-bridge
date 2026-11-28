@@ -459,9 +459,11 @@ function providerTabContext(tab, provider) {
 
 // Message-type support is fixed by the adapter and selected Shopee surface.
 function providerCommandCapabilities(status, context) {
-  return context.adapter.sendCommands.filter(command => context.adapter.id !== "shopee"
-    || command !== "send_video" || status?.surface === "new-webchat"
-    || status?.surface === "seller-centre");
+  return context.adapter.sendCommands.filter(command => {
+    if (context.adapter.id === "line_personal" && command === "send_image") return Boolean(context.config.image_server_url);
+    return context.adapter.id !== "shopee" || command !== "send_video"
+      || status?.surface === "new-webchat" || status?.surface === "seller-centre";
+  });
 }
 
 function invalidateBridgeVerification(tabId) {
@@ -1751,7 +1753,7 @@ async function prepareAndSendViaProvider(message, state = {}) {
       return { ok: false, error: "Reply image URL is not from the configured image server." };
     }
     const { response, imageType, bytes } = await withRequestTimeout(async (signal) => {
-      const response = await fetch(parsedUrl, { ...(adapter.id === "line_oa" ? { redirect: "error" } : {}), signal });
+      const response = await fetch(parsedUrl, { ...(["line_oa", "line_personal"].includes(adapter.id) ? { redirect: "error" } : {}), signal });
       const imageType = response.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
       const valid = response.ok && (commandType !== "send_image" || imageType.startsWith("image/"))
         && !(adapter.id === "shopee" && commandType === "send_video" && imageType !== "video/mp4");

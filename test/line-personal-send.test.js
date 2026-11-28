@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sendEncryptedText, sendPersonalText, sendUnsealedText } from "../extension/lib/provider-text-send.js";
+import { sendEncryptedText, sendPersonalImage, sendPersonalText, sendUnsealedText } from "../extension/lib/provider-text-send.js";
 
 const to = `u${"a".repeat(32)}`;
 const text = "private test text";
@@ -319,4 +319,49 @@ test("native-mode uncertain delivery never retries and receipts stay absent unle
   assert.equal(result.status, "uncertain");
   assert.equal(result.provider_message_id, undefined);
   assert.equal(dispatched.length, 1);
+});
+
+const image = new Blob(["test image"], { type: "image/png" });
+const group = `c${"b".repeat(32)}`;
+
+function imageFixture({ upload, send } = {}) {
+  const result = fixture({ send });
+  const unsealedUploads = [];
+  result.base.obs = {
+    uploadMediaByE2EE: upload ?? (() => result.base.talk.sendMessage({ to: group, chunks })),
+    async uploadObjTalk(...args) { unsealedUploads.push(args); return { objId: "1234" }; },
+  };
+  return { ...result, unsealedUploads };
+}
+
+test("LINE Personal image sends a sealed message and returns its LINE receipt", async () => {
+  const { base, dispatched, unsealedUploads } = imageFixture();
+  const result = await sendPersonalImage(base, { to: group, image, signal: new AbortController().signal });
+  assert.equal(result.status, "accepted");
+  assert.equal(result.provider_message_id, "private-provider-id");
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].e2ee, true);
+  assert.equal(unsealedUploads.length, 0);
+});
+
+test("LINE Personal image uses unsealed group upload only after opted-in member-key rejection", async () => {
+  for (const allowUnsealedGroup of [false, true]) {
+    const { base, dispatched, unsealedUploads } = imageFixture({ upload() {
+      throw Object.assign(new Error("Request internal failed, getLastE2EEPublicKeys(/S4)"), {
+        name: "RequestError", data: { code: "E2EE_RETRY_PLAIN" },
+      });
+    } });
+    const result = await sendPersonalImage(base, { to: group, image, allowUnsealedGroup, signal: new AbortController().signal });
+    assert.equal(result.status, allowUnsealedGroup ? "accepted" : "not_dispatched");
+    assert.equal(unsealedUploads.length, Number(allowUnsealedGroup));
+    assert.equal(dispatched.length, 0);
+  }
+});
+
+test("LINE Personal image does not retry after an uncertain dispatch", async () => {
+  const { base, dispatched, unsealedUploads } = imageFixture({ send() { throw new TypeError("transport failed"); } });
+  const result = await sendPersonalImage(base, { to: group, image, allowUnsealedGroup: true, signal: new AbortController().signal });
+  assert.equal(result.status, "uncertain");
+  assert.equal(dispatched.length, 1);
+  assert.equal(unsealedUploads.length, 0);
 });

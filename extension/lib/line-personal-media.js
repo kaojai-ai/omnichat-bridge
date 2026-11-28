@@ -36,20 +36,31 @@ export async function downloadPersonalMedia(client, raw, mediaType, messageId) {
   const metadata = raw.contentMetadata;
   const full = obsImageUrl(metadata?.DOWNLOAD_URL);
   const preview = obsImageUrl(metadata?.PREVIEW_URL);
-  try {
-    return full ? await (await client.fetch(full)).blob() : await client.obs.downloadMessageData({ messageId });
-  } catch (error) {
-    if (error?.httpStatus !== 404) throw error;
-    if (preview && preview.href !== full?.href) return (await client.fetch(preview)).blob();
-    if (typeof metadata?.SID === "string" && /^[a-zA-Z0-9_-]{1,32}$/.test(metadata.SID)
-      && typeof metadata?.OID === "string" && /^[a-zA-Z0-9_.-]{1,256}$/.test(metadata.OID)
-      && metadata.OID !== "." && metadata.OID !== ".."
-      && (metadata.SID !== "m" || metadata.OID !== messageId)) {
-      return client.obs.downloadObjectForService({ obsPath: `talk/${metadata.SID}`, oid: metadata.OID });
+  const canonical = obsImageUrl(client.obs.getMessageDataUrl(messageId));
+  const canonicalPreview = obsImageUrl(client.obs.getMessageDataUrl(messageId, true));
+  const object = typeof metadata?.SID === "string" && /^[a-zA-Z0-9_-]{1,32}$/.test(metadata.SID)
+    && typeof metadata?.OID === "string" && /^[a-zA-Z0-9_.-]{1,256}$/.test(metadata.OID)
+    && metadata.OID !== "." && metadata.OID !== ".."
+    ? obsImageUrl(`https://obs.line-apps.com/r/talk/${metadata.SID}/${metadata.OID}`) : undefined;
+  const sources = new Set([full?.href, canonical?.href, object?.href, preview?.href, canonicalPreview?.href]);
+  let lastMissing;
+  for (const source of sources) {
+    if (!source) continue;
+    try {
+      // LINEJS also requires an object_info.obs response to name the file.
+      // Images already have a fallback name, so only fetch their bytes.
+      const response = await client.fetch(new URL(source), { headers: {
+        accept: "application/json, text/plain, */*",
+        "x-line-application": client.request.systemType,
+        "x-line-access": client.authToken,
+      } });
+      return await response.blob();
+    } catch (error) {
+      if (error?.httpStatus !== 404) throw error;
+      lastMissing = error;
     }
-    if (full) return client.obs.downloadMessageData({ messageId });
-    throw error;
   }
+  if (lastMissing) throw lastMissing;
 }
 
 export async function uploadPersonalMedia(client, raw, mediaType, config, signal, assertUploadScope) {
