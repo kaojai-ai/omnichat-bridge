@@ -36,6 +36,8 @@ for the referenced notice.
 
 ## How it works
 
+For assistant-guided setup with any compatible inbox, use the [Omnichat Bridge setup skill](.codex/skills/omnichat-line-personal/SKILL.md). It includes a KaoJai.ai preset.
+
 ### LINE Personal (text MVP)
 
 LINE Personal uses an extension-owned connection tab, not the LINE OA website.
