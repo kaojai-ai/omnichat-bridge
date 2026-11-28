@@ -167,7 +167,7 @@ const INBOUND_LOG_MESSAGES = {
   "provider.content_loaded": "Provider content bridge loaded.",
   "provider.async_error": "Extension async operation failed.",
   "provider.send_failed": "Provider reply failed. See routing diagnostics.",
-  "provider.personal_image_unavailable": "LINE Personal image could not be captured.",
+  "provider.personal_media_unavailable": "LINE Personal attachment could not be captured.",
   "provider.uncaught_error": "Unhandled provider error.",
   "provider.recovery_not_configured": "Provider recovery could not start because setup is incomplete.",
   "provider.checkpoint_failed": "Could not load the sync checkpoint.",

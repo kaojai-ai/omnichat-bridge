@@ -60,10 +60,10 @@ without LINE Letter Sealing when LINE explicitly requests it during group
 member-key lookup. Other encryption errors stop the send. Include only groups
 whose owners have approved unsealed sends.
 
-LINE Personal captures JPEG, PNG, GIF, and WebP images up to 3 MiB. Its scoped
-`events_url` must support the signed `/media` upload route. Deploy the collector
-before rolling out the extension. Use **Sync messages** to recover recent images
-that LINE still makes available.
+LINE Personal uses the scoped `api_url` for signed media upload grants and
+uploads bytes directly to KaoJai storage. Supported images are limited to
+10 MiB. Videos, audio and files are limited to 25 MiB each. If an attachment
+cannot be processed, the message appears as unsupported in KaoJai.
 
 | Field | Meaning |
 | --- | --- |

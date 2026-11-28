@@ -48,7 +48,7 @@ test("group and room events retain their actual sender and authenticated account
   }
 });
 
-test("encrypted text is decrypted before queuing and failures cannot fall back to raw plaintext", async () => {
+test("encrypted text is decrypted before queuing and failures remain visible without raw plaintext", async () => {
   const raw = rawText({ chunks: [new Uint8Array([1])], text: "untrusted raw text" });
   let received;
   const base = { e2ee: { async decryptE2EETextMessage(value) { received = value; return ["Decrypted fixture", {}]; } } };
@@ -58,16 +58,18 @@ test("encrypted text is decrypted before queuing and failures cannot fall back t
   assert.equal(message.capture_method, "history_recovery");
   assert.equal(message.chunks, undefined);
   const failure = new Error("Synthetic key mismatch");
-  await assert.rejects(personalMessage({ e2ee: { async decryptE2EETextMessage() { throw failure; } } }, raw, own), (error) => error === failure);
+  const unsupported = await personalMessage({ e2ee: { async decryptE2EETextMessage() { throw failure; } } }, raw, own);
+  assert.equal(unsupported.type, "unsupported");
+  assert.deepEqual(unsupported.provider_content, { reason: "decryption_failed" });
+  assert.equal(unsupported.text, undefined);
 });
 
-test("foreign direct conversations, unsupported content and malformed timestamps are not forwarded", async () => {
+test("foreign direct conversations and malformed identities or timestamps are not forwarded", async () => {
   const mustNotDecrypt = { e2ee: { async decryptE2EETextMessage() { throw new Error("Unexpected decryption"); } } };
   for (const raw of [
     rawText({ to: `u${"4".repeat(32)}`, chunks: [new Uint8Array([1])] }),
-    rawText({ contentType: "IMAGE" }), rawText({ contentType: "FILE" }),
     rawText({ id: null }), rawText({ from: null }), rawText({ to: null }),
-    rawText({ text: "" }), rawText({ createdTime: "invalid" }),
+    rawText({ createdTime: "invalid" }),
     rawText({ createdTime: 0 }), rawText({ createdTime: -1 }),
   ]) assert.equal(await personalMessage(mustNotDecrypt, raw, own), null);
   assert.equal(await personalMessage({}, rawText(), null), null);
@@ -96,5 +98,42 @@ test("Personal images carry only the uploaded URL and the native conversation id
   assert.equal(message.text, undefined);
   assert.equal(message.chunks, undefined);
   assert.equal(message.contentMetadata, undefined);
-  assert.equal(await personalMessage({}, raw, own, "history_recovery", async () => undefined), null);
+  const unsupported = await personalMessage({}, raw, own, "history_recovery", async () => undefined);
+  assert.equal(unsupported.type, "unsupported");
+  assert.equal(unsupported.provider_type, "IMAGE");
+  assert.equal(unsupported.conversation_id, group);
+  assert.deepEqual(unsupported.provider_content, { reason: "media_unavailable" });
+});
+
+test("known native types use the inbox contract and malformed types retain safe unsupported metadata", async () => {
+  const location = await personalMessage({}, rawText({ contentType: 15,
+    location: { latitude: 13.75, longitude: 100.5, title: "Meet", address: "Bangkok" },
+  }), own);
+  assert.equal(location.type, "location");
+  assert.deepEqual(location.provider_content, { latitude: 13.75, longitude: 100.5, title: "Meet", address: "Bangkok" });
+
+  const contents = { type: "bubble", body: { type: "box", layout: "vertical", contents: [{ type: "text", text: "Hello" }] } };
+  const flex = await personalMessage({}, rawText({ contentType: 22,
+    contentMetadata: { ALT_TEXT: "Card", FLEX_JSON: JSON.stringify(contents) },
+  }), own);
+  assert.deepEqual(flex.provider_content, { flex: { type: "flex", altText: "Card", contents } });
+  assert.equal(flex.type, "flex");
+  const invalid = await personalMessage({}, rawText({ from: own, to: peer, contentType: "FLEX",
+    contentMetadata: { ALT_TEXT: "Card", FLEX_JSON: JSON.stringify({ ...contents,
+      action: { type: "uri", uri: "javascript:bad" },
+    }), authToken: "private" },
+  }), own);
+  assert.equal(invalid.type, "unsupported");
+  assert.equal(invalid.provider_type, "FLEX");
+  assert.equal(invalid.conversation_id, peer);
+  assert.equal(invalid.sender_account_id, own);
+  assert.deepEqual(invalid.provider_content, { reason: "invalid_content", preview_text: "Card" });
+  assert.equal(JSON.stringify(invalid).includes("javascript"), false);
+  assert.equal(JSON.stringify(invalid).includes("authToken"), false);
+
+  const sticker = await personalMessage({}, rawText({ contentType: 7,
+    contentMetadata: { STKID: "3", STKPKGID: "8" },
+  }), own);
+  assert.deepEqual(sticker.sticker, { sticker_id: "3", package_id: "8" });
+  assert.match(sticker.media_url, /^https:\/\/stickershop\.line-scdn\.net\//);
 });

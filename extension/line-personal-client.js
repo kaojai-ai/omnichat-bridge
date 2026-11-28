@@ -6,7 +6,8 @@ import QRCode from "qrcode";
 import { createBrowserFetch } from "./lib/line-personal-fetch.js";
 import { personalSessionStorage } from "./lib/line-personal-storage.js";
 import { personalMessage } from "./lib/line-personal-message.js";
-import { MAX_PERSONAL_IMAGE_BYTES, uploadPersonalImage } from "./lib/line-personal-image.js";
+import { uploadPersonalMedia } from "./lib/line-personal-media.js";
+import { OMNICHAT_MEDIA_LIMITS } from "./lib/omnichat-media-upload.js";
 import { sendPersonalText } from "./lib/provider-text-send.js";
 import { personalCommandClient } from "./lib/line-personal-command.js";
 import { createPersonalProfiles } from "./lib/line-personal-profiles.js";
@@ -70,20 +71,20 @@ async function queue(value, raw, captureMethod, captureSignal = value.controller
   const config = await configured(value);
   if (!config) throw new Error("ACCOUNT_NOT_CONFIGURED");
   if (raw.from === value.base.profile.mid && value.replyInFlight) await value.replyInFlight;
-  const normalized = await personalMessage(value.base, raw, value.base.profile.mid, captureMethod, async (image) => {
-    const signal = AbortSignal.any([value.controller.signal, captureSignal, AbortSignal.timeout(15_000)]);
+  const normalized = await personalMessage(value.base, raw, value.base.profile.mid, captureMethod, async (media, kind) => {
+    const signal = AbortSignal.any([value.controller.signal, captureSignal, AbortSignal.timeout(20_000)]);
     try {
       const client = personalCommandClient(value.base, signal, {
-        maxObsBytes: MAX_PERSONAL_IMAGE_BYTES + 65_536,
+        maxObsBytes: OMNICHAT_MEDIA_LIMITS[kind] + 65_536,
       });
-      const url = await uploadPersonalImage(client, image, config, signal);
+      const url = await uploadPersonalMedia(client, media, kind, config, signal);
       if (url) return url;
     } catch {
-      // Images can be retried through history without stopping subsequent messages.
+      // A failed attachment remains visible as an unsupported message.
     }
     if (captureSignal.aborted) captureSignal.throwIfAborted();
     if (active(value)) void chrome.runtime.sendMessage({
-      type: "record_log", area: "provider", level: "warn", event: "personal_image_unavailable",
+      type: "record_log", area: "provider", level: "warn", event: "personal_media_unavailable",
       details: { provider: "line_personal", capture_method: captureMethod },
     }).catch(() => {});
   });
