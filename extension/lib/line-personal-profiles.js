@@ -26,7 +26,7 @@ export function createPersonalProfiles({ loadContact, loadChat, signal, now = Da
           if (typeof contact.picturePath === "string" && contact.picturePath.startsWith("https://")) {
             try { const url = new URL(contact.picturePath); if (!url.username && !url.password) avatar_url = url.href; } catch {}
           }
-          if (!avatar_url && chat && typeof contact.picturePath === "string"
+          if (!avatar_url && typeof contact.picturePath === "string"
             && /^\/?[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(contact.picturePath)) {
             avatar_url = `https://profile.line-scdn.net/${contact.picturePath.replace(/^\//, "")}`;
           }
@@ -51,11 +51,12 @@ export function createPersonalProfiles({ loadContact, loadChat, signal, now = Da
   return {
     async enrich(message, ownId) {
       if (!message || signal?.aborted) return message;
-      const isContact = message.sender_id !== ownId && /^u[a-f0-9]{32}$/i.test(message.sender_id ?? "");
+      const contactId = message.participant?.id;
+      const isContact = contactId !== ownId && /^u[a-f0-9]{32}$/i.test(contactId ?? "");
       const isGroup = loadChat && message.conversation_type === "group" && /^[cr][a-f0-9]{32}$/i.test(message.conversation_id ?? "");
       if (!isContact && !isGroup) return message;
       const [profile, chat] = await Promise.all([
-        isContact ? lookup(message.sender_id) : {},
+        isContact ? lookup(contactId) : {},
         isGroup ? lookup(message.conversation_id, true) : {},
       ]);
       return { ...message, ...(isContact ? { participant: { ...message.participant, ...profile } } : {}),
