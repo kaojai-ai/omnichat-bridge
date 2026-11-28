@@ -15,7 +15,7 @@ const input = { messageId: "42", mediaType: "file", fileName: "fixture.bin",
 test("upload grants sign both account requests and send the bytes only to storage", async () => {
   const actions = [];
   const nonces = new Set();
-  const url = await uploadOmnichatMedia(config, input, signal, async (target, init) => {
+  const url = await uploadOmnichatMedia(config, input, signal, { fetcher: async (target, init) => {
     assert.equal(init.credentials, "omit");
     assert.equal(init.redirect, "error");
     if (target.hostname === "test-bucket.s3.us-east-1.amazonaws.com") {
@@ -44,10 +44,12 @@ test("upload grants sign both account requests and send the bytes only to storag
     }
     actions.push("complete");
     assert.deepEqual(payload, { grant_token: "test-token" });
-    return Response.json({ media_url: "https://media.example.test/messaging/tenant/fixture.bin" });
-  });
+    return Response.json({ media_url: "https://media.example.test/messaging/tenant/fixture.bin",
+      media_storage_key: "messaging/tenant/fixture.bin" });
+  } });
   assert.deepEqual(actions, ["grant", "grant", "upload", "complete"]);
-  assert.equal(url, "https://media.example.test/messaging/tenant/fixture.bin");
+  assert.deepEqual(url, { media_url: "https://media.example.test/messaging/tenant/fixture.bin",
+    media_storage_key: "messaging/tenant/fixture.bin" });
 });
 
 test("oversized and invalid native images do not request an upload grant", async () => {
@@ -65,4 +67,28 @@ test("OBS image download bounds the response even without a Content-Length heade
   } });
   const response = await fetch("https://obs.line-apps.com/image");
   await assert.rejects(response.blob(), /LINE_PERSONAL_IMAGE_TOO_LARGE/);
+});
+
+test("scope changes after staging prevent completion", async () => {
+  const actions = [];
+  let enabled = true;
+  await assert.rejects(uploadOmnichatMedia(config, input, signal, {
+    assertUploadScope() {
+      if (!enabled) throw new Error("account disabled");
+    },
+    async fetcher(target) {
+      if (target.pathname.endsWith("/grant")) {
+        actions.push("grant");
+        return Response.json({ upload_url: "https://test-bucket.s3.us-east-1.amazonaws.com/",
+          upload_fields: { key: "staging/42" }, grant_token: "test-token" });
+      }
+      if (target.hostname === "test-bucket.s3.us-east-1.amazonaws.com") {
+        actions.push("upload");
+        enabled = false;
+        return new Response(null, { status: 204 });
+      }
+      assert.fail("completion must not run once the account is disabled");
+    },
+  }), /account disabled/);
+  assert.deepEqual(actions, ["grant", "upload"]);
 });

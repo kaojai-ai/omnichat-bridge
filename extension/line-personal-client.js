@@ -44,7 +44,8 @@ function changed() { try { port.postMessage({ kind: "provider_state_changed" });
 async function configured(value = session) {
   const stored = await readStorage([STORAGE.config, STORAGE.consent]);
   if (!value?.base.profile?.mid || !hasLocalConsent(stored[STORAGE.consent])) return undefined;
-  return stored[STORAGE.config]?.accounts?.find((account) => account.provider === "line_personal" && account.provider_account_id === value.base.profile.mid);
+  return stored[STORAGE.config]?.accounts?.find((account) =>
+    account.provider === "line_personal" && account.provider_account_id === value.base.profile.mid && account.enabled !== false);
 }
 function status() {
   const verified = Boolean(session?.ready && session.base.profile?.mid && active(session));
@@ -73,12 +74,20 @@ async function queue(value, raw, captureMethod, captureSignal = value.controller
   if (raw.from === value.base.profile.mid && value.replyInFlight) await value.replyInFlight;
   const normalized = await personalMessage(value.base, raw, value.base.profile.mid, captureMethod, async (media, kind) => {
     const signal = AbortSignal.any([value.controller.signal, captureSignal, AbortSignal.timeout(20_000)]);
+    const assertUploadScope = async () => {
+      const current = await configured(value);
+      signal.throwIfAborted();
+      if (!active(value) || !current || current.tenant_id !== config.tenant_id ||
+        current.api_url !== config.api_url || current.events_url !== config.events_url ||
+        current.hmac_secret !== config.hmac_secret) throw new Error("LINE_PERSONAL_MEDIA_SCOPE_CHANGED");
+    };
     try {
+      await assertUploadScope();
       const client = personalCommandClient(value.base, signal, {
         maxObsBytes: OMNICHAT_MEDIA_LIMITS[kind] + 65_536,
       });
-      const url = await uploadPersonalMedia(client, media, kind, config, signal);
-      if (url) return url;
+      const storedMedia = await uploadPersonalMedia(client, media, kind, config, signal, assertUploadScope);
+      if (storedMedia) return storedMedia;
     } catch {
       // A failed attachment remains visible as an unsupported message.
     }
@@ -219,6 +228,9 @@ async function history(value, signal) {
   const reader = personalCommandClient(value.base, signal);
   const boxes = await reader.talk.getMessageBoxes({ messageBoxListRequest: { minChatId: "0", maxChatId: "0", activeOnly: false, messageBoxCountLimit: 10, withUnreadCount: false, lastMessagesPerMessageBoxCount: 25 }, syncReason: "INTERNAL" });
   const conversations = Array.isArray(boxes) ? boxes : boxes?.messageBoxes ?? [];
+  const reportProgress = () => {
+    try { port.postMessage({ kind: "provider_sync_activity", ...value.historyRequest }); } catch {}
+  };
   let recovered = 0;
   for (const box of conversations.slice(0, 10)) {
     if (!active(value)) break;
@@ -226,11 +238,12 @@ async function history(value, signal) {
     const mid = box.id ?? box.mid;
     if (typeof mid !== "string") continue;
     const messages = box.lastMessages?.length ? box.lastMessages : await reader.talk.getRecentMessagesV2({ messageBoxId: mid, messagesCount: 25 });
+    reportProgress();
     for (const raw of (Array.isArray(messages) ? messages : messages?.messages ?? []).slice(-25)) {
       signal.throwIfAborted();
       if (await queue(value, raw, "history_recovery", signal)) recovered++;
+      reportProgress();
     }
-    try { port.postMessage({ kind: "provider_sync_activity", ...value.historyRequest }); } catch {}
   }
   const result = { ok: true, recovered, total_conversations: Math.min(conversations.length, 10), completed_conversations: Math.min(conversations.length, 10) };
   return result;

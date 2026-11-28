@@ -89,10 +89,11 @@ test("Personal images carry only the uploaded URL and the native conversation id
     chunks: [new Uint8Array([1])], contentMetadata: { OID: "private-object" } });
   const message = await personalMessage({}, raw, own, "history_recovery", async (value) => {
     assert.equal(value, raw);
-    return url;
+    return { media_url: url, media_storage_key: "messaging/image.png" };
   });
   assert.equal(message.type, "image");
   assert.equal(message.media_url, url);
+  assert.equal(message.media_storage_key, "messaging/image.png");
   assert.equal(message.conversation_id, group);
   assert.equal(message.capture_method, "history_recovery");
   assert.equal(message.text, undefined);

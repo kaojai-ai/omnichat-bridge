@@ -5058,6 +5058,7 @@ function batchFor(messages, installId) {
       type: message.type,
       ...(message.text ? { text: message.text } : {}),
       ...(message.media_url ? { media_url: message.media_url } : {}),
+      ...(message.media_storage_key ? { media_storage_key: message.media_storage_key } : {}),
       ...(message.provider_type ? { provider_type: message.provider_type } : {}),
       ...(message.provider_content ? { provider_content: message.provider_content } : {}),
       ...(message.sticker ? { sticker: message.sticker } : {}),

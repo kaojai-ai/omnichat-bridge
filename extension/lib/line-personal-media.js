@@ -21,7 +21,7 @@ async function detectMediaType(blob, kind) {
   }
 }
 
-export async function uploadPersonalMedia(client, raw, mediaType, config, signal) {
+export async function uploadPersonalMedia(client, raw, mediaType, config, signal, assertUploadScope) {
   const messageId = String(raw.id);
   if (!/^\d{1,32}$/.test(messageId)) return;
   const limit = OMNICHAT_MEDIA_LIMITS[mediaType];
@@ -36,5 +36,5 @@ export async function uploadPersonalMedia(client, raw, mediaType, config, signal
     .find((name) => typeof name === "string" && name.trim())
     ?.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 160)
     || (mediaType === "file" ? "attachment" : mediaType);
-  return uploadOmnichatMedia(config, { messageId, mediaType, fileName, contentType, blob }, signal);
+  return uploadOmnichatMedia(config, { messageId, mediaType, fileName, contentType, blob }, signal, { assertUploadScope });
 }

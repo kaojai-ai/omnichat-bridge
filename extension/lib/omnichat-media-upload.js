@@ -7,9 +7,10 @@ export const OMNICHAT_MEDIA_LIMITS = Object.freeze({
   file: 25 * 1024 * 1024,
 });
 
-async function request(fetcher, url, options) {
+async function request(fetcher, url, options, assertUploadScope) {
   for (let attempt = 0; ; attempt++) {
     options.signal.throwIfAborted();
+    await assertUploadScope?.();
     try {
       const response = await fetcher(url, { ...options, redirect: "error", credentials: "omit" });
       if (response.ok) return response;
@@ -57,22 +58,26 @@ async function signedMediaRequest(config, action, payload, signal, fetcher) {
   return response.json();
 }
 
-async function signedWithRetry(config, action, payload, signal, fetcher) {
+async function signedWithRetry(config, action, payload, signal, fetcher, assertUploadScope) {
+  await assertUploadScope?.();
   try {
     return await signedMediaRequest(config, action, payload, signal, fetcher);
   } catch (error) {
     if (signal.aborted || !(error.retryable || error instanceof TypeError)) throw error;
+    await assertUploadScope?.();
     return signedMediaRequest(config, action, payload, signal, fetcher);
   }
 }
 
-export async function uploadOmnichatMedia(config, { messageId, mediaType, fileName, contentType, blob }, signal, fetcher = globalThis.fetch) {
+export async function uploadOmnichatMedia(config, { messageId, mediaType, fileName, contentType, blob }, signal, {
+  fetcher = globalThis.fetch, assertUploadScope,
+} = {}) {
   const limit = OMNICHAT_MEDIA_LIMITS[mediaType];
   if (!limit || !blob?.size || blob.size > limit) throw new Error("INVALID_OMNICHAT_MEDIA_SIZE");
   const grant = await signedWithRetry(config, "grant", {
     message_id: messageId, media_type: mediaType, file_name: fileName, content_type: contentType,
     size_bytes: blob.size, sha256: await sha256Hex(await blob.arrayBuffer()),
-  }, signal, fetcher);
+  }, signal, fetcher, assertUploadScope);
   const uploadUrl = httpsUrl(grant?.upload_url);
   const fields = grant?.upload_fields;
   if (!fields || Array.isArray(fields) || typeof fields !== "object" ||
@@ -85,10 +90,12 @@ export async function uploadOmnichatMedia(config, { messageId, mediaType, fileNa
   const form = new FormData();
   for (const [key, value] of Object.entries(fields)) form.append(key, value);
   form.append("file", blob, fileName);
-  const uploaded = await request(fetcher, uploadUrl, { method: "POST", body: form, signal });
+  const uploaded = await request(fetcher, uploadUrl, { method: "POST", body: form, signal }, assertUploadScope);
   await uploaded.body?.cancel().catch(() => {});
-  const completed = await signedWithRetry(config, "complete", { grant_token: grant.grant_token }, signal, fetcher);
+  const completed = await signedWithRetry(config, "complete", { grant_token: grant.grant_token }, signal, fetcher, assertUploadScope);
   const mediaUrl = httpsUrl(completed?.media_url);
-  if (mediaUrl.search || mediaUrl.hash) throw new Error("INVALID_OMNICHAT_MEDIA_URL");
-  return mediaUrl.href;
+  const key = completed.media_storage_key;
+  if (mediaUrl.search || mediaUrl.hash || typeof key !== "string" || !key.startsWith("messaging/") ||
+    new TextEncoder().encode(key).length > 1_024) throw new Error("INVALID_OMNICHAT_MEDIA_RESPONSE");
+  return { media_url: mediaUrl.href, media_storage_key: key };
 }

@@ -62,8 +62,8 @@ async function normalizeContent(base, raw, providerType, uploadMedia) {
   }
   const kind = providerType.toLowerCase();
   if (MEDIA_TYPES.has(kind)) {
-    const media_url = await uploadMedia?.(raw, kind);
-    return media_url ? { type: kind, media_url, ...(kind === "file" && filename ? { text: filename } : {}) }
+    const media = await uploadMedia?.(raw, kind);
+    return media ? { type: kind, ...media, ...(kind === "file" && filename ? { text: filename } : {}) }
       : unsupported("media_unavailable", filename);
   }
   if (providerType === "STICKER") {
