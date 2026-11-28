@@ -3158,7 +3158,9 @@ async function handleLiveCommand(raw, context, socket) {
   if (typeof command.request_id !== "string" || !command.request_id) return;
   // Convert the worker's relative budget once, before queueing. Never compare
   // clocks across devices or give queued commands a fresh execution window.
-  const maxTimeoutMs = command.type === "send_video" || command.type === "send_file" ? 25_000 : 8_000;
+  const needsMediaUploadBudget = command.type === "send_video" || command.type === "send_file"
+    || (adapter.id === "line_personal" && command.type === "send_image");
+  const maxTimeoutMs = needsMediaUploadBudget ? 25_000 : 8_000;
   const localTimeoutMs = command.execution_budget_ms === undefined ? maxTimeoutMs
     : Number.isFinite(command.execution_budget_ms) ? Math.max(0, Math.min(maxTimeoutMs, command.execution_budget_ms)) : 0;
   command.deadline_at_ms = Date.now() + localTimeoutMs;
