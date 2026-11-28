@@ -14,5 +14,5 @@ The export contains a signing secret. Keep it private and crop configuration and
 
 ## Shopee and LINE OA
 
-- **Shopee** — In KaoJai Admin, open **Integrations → Shopee**, connect the store, and select **Initialize** in the Omnichat Bridge setup. Download the configuration and follow the main skill's Shopee steps. [KaoJai Shopee setup](https://blog.kaojai.ai/en/blog/2026/07/secure-shopee-message-forwarding-omnichat/)
-- **LINE OA** — Open the matching LINE OA integration in KaoJai Admin and obtain its Bridge configuration for the requested feature. Follow the main skill's LINE OA steps. For stickers, check that the account's collections appear under **[OA] Stickers** in KaoJai Inbox. [KaoJai LINE OA and Shopee guide](https://blog.kaojai.ai/en/blog/2026/07/secure-shopee-message-forwarding-omnichat/)
+- **Shopee** — In KaoJai Admin, open **Integrations → Shopee**, connect the store, and select **Initialize** in the Omnichat Bridge setup. Download the configuration and follow the [Shopee channel steps](shopee.md). [KaoJai Shopee setup](https://blog.kaojai.ai/en/blog/2026/07/secure-shopee-message-forwarding-omnichat/)
+- **LINE OA** — Open the matching LINE OA integration in KaoJai Admin and obtain its Bridge configuration for the requested feature. Follow the [LINE OA channel steps](line-oa.md). For stickers, check that the account's collections appear under **[OA] Stickers** in KaoJai Inbox. [KaoJai LINE OA and Shopee guide](https://blog.kaojai.ai/en/blog/2026/07/secure-shopee-message-forwarding-omnichat/)

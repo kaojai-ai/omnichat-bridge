@@ -36,7 +36,7 @@ for the referenced notice.
 
 ## How it works
 
-For assistant-guided setup with any compatible inbox, use the [Omnichat Bridge setup skill](.codex/skills/omnichat-line-personal/SKILL.md). It includes a KaoJai.ai preset.
+For assistant-guided setup with any compatible inbox, use the [Omnichat Bridge setup skill](skills/omnichat-bridge-setup/SKILL.md). It follows the [Agent Skills specification](https://agentskills.io/specification) and includes a KaoJai.ai preset. Import the whole skill folder using your assistant’s skill setup instructions.
 
 ### LINE Personal (text MVP)
 
