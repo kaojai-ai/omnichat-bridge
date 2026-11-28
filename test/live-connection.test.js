@@ -222,7 +222,7 @@ test("recent incoming socket activity suppresses unnecessary keepalive traffic",
   assert.equal(h.sockets[0].sent.length, 1);
 });
 
-for (const { type, budget, expected, queueMs = 0 } of [
+for (const { type, budget, expected, queueMs = 0, provider = "shopee" } of [
   { type: "send_text", budget: 5_000, expected: 5_000 },
   { type: "send_image", budget: 8_000, expected: 8_000 },
   { type: "send_video", budget: 25_000, expected: 25_000 },
@@ -231,16 +231,18 @@ for (const { type, budget, expected, queueMs = 0 } of [
   { type: "send_text", budget: undefined, expected: 8_000 },
   { type: "send_file", budget: undefined, expected: 25_000 },
   { type: "send_image", budget: 30_000, expected: 8_000 },
+  { provider: "line_personal", type: "send_image", budget: 30_000, expected: 25_000 },
+  { provider: "line_personal", type: "send_image", budget: 12_000, expected: 12_000, queueMs: 2_000 },
   { type: "send_text", budget: 0, expected: 0 },
   { type: "send_text", budget: -1, expected: 0 },
   { type: "send_text", budget: "5000", expected: 0 },
 ]) {
-  test(`${type}: relative budget ${budget} survives clock skew and ${queueMs}ms in queue`, async () => {
+  test(`${provider} ${type}: relative budget ${budget} survives clock skew and ${queueMs}ms in queue`, async () => {
     const logs = [];
     let sentCommand;
     let now = 1_000_000;
     const socket = { readyState: 1, sent: [], send(data) { this.sent.push(JSON.parse(data)); } };
-    const command = { provider: "shopee", provider_account_id: "shop", request_id: "skewed",
+    const command = { provider, provider_account_id: "shop", request_id: "skewed",
       type, conversation_id: "conversation", deadline_at_ms: 1, execution_budget_ms: budget };
     const start = source.indexOf("async function handleLiveCommand(");
     const end = source.indexOf("\nchrome.storage.onChanged", start);
@@ -249,13 +251,13 @@ for (const { type, budget, expected, queueMs = 0 } of [
       liveCommandResults: new Map(), liveConnections: new Map(), scheduleKeepalive: () => {},
       WebSocket: { OPEN: 1 }, Date: { now: () => now },
       sessionEligibility: verifiedSession(account.key),
-      providerAdapterForCommand: () => ({ id: "shopee", supportsSend: () => true }),
+      providerAdapterForCommand: () => ({ id: provider, supportsSend: () => true }),
       messageProviderAccountId: value => value.provider_account_id, canonicalProviderAccountId: () => "shop",
       replyQueue: { run: (_account, action) => { now += queueMs; return action(); } },
       sendViaProvider: async value => { sentCommand = value; return { ok: true, provider_message_id: "receipt" }; },
       recordUnexpected: async () => {}, sendConnectionStatus: async () => {}, installationId: async () => "installation",
     });
-    await run(JSON.stringify(command), { ...account, account: { provider: "shopee", provider_account_id: "shop" } }, socket);
+    await run(JSON.stringify(command), { ...account, account: { provider, provider_account_id: "shop" } }, socket);
     assert.equal(sentCommand.deadline_at_ms, 1_000_000 + expected);
     assert.equal(sentCommand.deadline_at_ms - now, expected - queueMs);
     assert.equal(logs.find(row => row.event === "received").details.timeout_origin,

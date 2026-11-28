@@ -92,3 +92,71 @@ test("scope changes after staging prevent completion", async () => {
   }), /account disabled/);
   assert.deepEqual(actions, ["grant", "upload"]);
 });
+
+test("unsealed image downloads authenticate OBS candidates and need no metadata lookup", async () => {
+  const { downloadPersonalMedia } = await import("../extension/lib/line-personal-media.js");
+  const calls = [];
+  const client = {
+    authToken: "fixture-access",
+    request: { systemType: "fixture-client" },
+    fetch: async (url, { headers }) => {
+      assert.equal(url.origin, "https://obs.line-apps.com");
+      assert.equal(headers["x-line-access"], "fixture-access");
+      assert.equal(headers["x-line-application"], "fixture-client");
+      calls.push(url.pathname);
+      if (url.pathname === "/r/talk/m/42" || url.pathname.endsWith("/original")) {
+        throw Object.assign(new Error("not found"), { httpStatus: 404 });
+      }
+      return new Response("synthetic image");
+    },
+    obs: {
+      getMessageDataUrl(messageId, preview) {
+        return `https://obs.line-apps.com/r/talk/m/${messageId}${preview ? "/preview" : ""}`;
+      },
+    },
+  };
+  const source = { DOWNLOAD_URL: "https://obs.line-apps.com/r/talk/m/original",
+    PREVIEW_URL: "https://obs.line-apps.com/r/talk/m/preview" };
+  assert.equal(await (await downloadPersonalMedia(client, { contentMetadata: source }, "image", "42")).text(), "synthetic image");
+  assert.deepEqual(calls.splice(0), ["/r/talk/m/original", "/r/talk/m/42", "/r/talk/m/preview"]);
+  const alternate = { DOWNLOAD_URL: "https://invalid.example/r/talk/m/123", SID: "image", OID: "object-1" };
+  assert.equal(await (await downloadPersonalMedia(client, { contentMetadata: alternate }, "image", "42")).text(), "synthetic image");
+  assert.deepEqual(calls.splice(0), ["/r/talk/m/42", "/r/talk/image/object-1"]);
+  assert.equal(await (await downloadPersonalMedia(client, {}, "image", "42")).text(), "synthetic image");
+  assert.deepEqual(calls, ["/r/talk/m/42", "/r/talk/m/42/preview"]);
+});
+
+test("sealed attachments never try the plaintext download references", async () => {
+  const { downloadPersonalMedia } = await import("../extension/lib/line-personal-media.js");
+  const raw = { chunks: [1], contentMetadata: { DOWNLOAD_URL: "https://obs.line-apps.com/r/talk/m/42" } };
+  const client = { obs: { async downloadMediaByE2EE(message) {
+    assert.equal(message, raw);
+    return new Blob(["decrypted image"]);
+  } } };
+  assert.equal(await (await downloadPersonalMedia(client, raw, "image", "42")).text(), "decrypted image");
+});
+
+test("OA image CDN references use only the configured origin and never send LINE credentials", async () => {
+  const origin = "https://msg-storage.example.test";
+  const calls = [];
+  const client = {
+    authToken: "fixture-line-token",
+    fetch: createBrowserFetch(signal, {
+      imageServerUrl: origin, maxImageBytes: 8,
+      fetch: async (request, options) => {
+        calls.push(request.url);
+        assert.equal(request.credentials, "omit");
+        assert.equal(options.redirect, "error");
+        assert.equal(request.headers.has("x-line-access"), false);
+        return new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+      },
+    }),
+  };
+  const raw = { id: "42", contentMetadata: {
+    DOWNLOAD_URL: "https://untrusted.example/photo.png",
+    PREVIEW_URL: origin + "/messaging/photo.png",
+  } };
+  assert.deepEqual(await uploadPersonalMedia(client, raw, "image", { ...config, image_server_url: origin }, signal),
+    { media_url: raw.contentMetadata.PREVIEW_URL });
+  assert.deepEqual(calls, [raw.contentMetadata.PREVIEW_URL]);
+});

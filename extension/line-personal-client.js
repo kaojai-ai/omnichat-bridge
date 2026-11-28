@@ -8,7 +8,7 @@ import { personalSessionStorage } from "./lib/line-personal-storage.js";
 import { personalMessage } from "./lib/line-personal-message.js";
 import { uploadPersonalMedia } from "./lib/line-personal-media.js";
 import { OMNICHAT_MEDIA_LIMITS } from "./lib/omnichat-media-upload.js";
-import { sendPersonalText } from "./lib/provider-text-send.js";
+import { sendPersonalImage, sendPersonalText } from "./lib/provider-text-send.js";
 import { personalCommandClient } from "./lib/line-personal-command.js";
 import { createPersonalProfiles } from "./lib/line-personal-profiles.js";
 import { STORAGE, hasLocalConsent, readStorage } from "./lib/storage.js";
@@ -57,7 +57,7 @@ function status() {
     realtime_connected: fresh, provider_check_outcome: verified ? "verified" : "unknown",
     send_verified_at: fresh ? new Date().toISOString() : null,
     last_provider_check_at: fresh ? new Date().toISOString() : null,
-    capabilities: { account_detection: true, message_recovery: true, send_text: true },
+    capabilities: { account_detection: true, message_recovery: true, send_text: true, send_image: true },
   };
 }
 async function account() {
@@ -79,22 +79,27 @@ async function queue(value, raw, captureMethod, captureSignal = value.controller
       signal.throwIfAborted();
       if (!active(value) || !current || current.tenant_id !== config.tenant_id ||
         current.api_url !== config.api_url || current.events_url !== config.events_url ||
-        current.hmac_secret !== config.hmac_secret) throw new Error("LINE_PERSONAL_MEDIA_SCOPE_CHANGED");
+        current.image_server_url !== config.image_server_url || current.hmac_secret !== config.hmac_secret) throw new Error("LINE_PERSONAL_MEDIA_SCOPE_CHANGED");
     };
+    let httpStatus;
     try {
       await assertUploadScope();
       const client = personalCommandClient(value.base, signal, {
         maxObsBytes: OMNICHAT_MEDIA_LIMITS[kind] + 65_536,
+        imageServerUrl: config.image_server_url,
+        maxImageBytes: OMNICHAT_MEDIA_LIMITS.image,
       });
       const storedMedia = await uploadPersonalMedia(client, media, kind, config, signal, assertUploadScope);
       if (storedMedia) return storedMedia;
-    } catch {
-      // A failed attachment remains visible as an unsupported message.
+    } catch (error) {
+      if (Number.isInteger(error?.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599) {
+        httpStatus = error.httpStatus;
+      }
     }
     if (captureSignal.aborted) captureSignal.throwIfAborted();
     if (active(value)) void chrome.runtime.sendMessage({
       type: "record_log", area: "provider", level: "warn", event: "personal_media_unavailable",
-      details: { provider: "line_personal", capture_method: captureMethod },
+      details: { provider: "line_personal", capture_method: captureMethod, http_status: httpStatus },
     }).catch(() => {});
   });
   const message = await value.profiles.enrich(normalized, value.base.profile.mid);
@@ -269,16 +274,22 @@ async function handle(message) {
     }).finally(() => { value.historyController = null; value.historyRequest = null; });
     return { ok: true, started: true, request_id: message.request_id };
   }
-  if (message.type !== "send_api_v3" || message.command_type !== "send_text") return { ok: false, error: "Unsupported LINE Personal operation.", dispatch_started: false };
+  if (message.type !== "send_api_v3" || !["send_text", "send_image"].includes(message.command_type)) return { ok: false, error: "Unsupported LINE Personal operation.", dispatch_started: false };
   if (value.replyInFlight) return { ok: false, error: "A reply is already in progress.", dispatch_started: false, retryable: false };
   if (!Number.isFinite(message.deadline_at_ms) || Date.now() >= message.deadline_at_ms) return { ok: false, error: "Reply expired before sending.", dispatch_started: false, retryable: true };
   const signal = AbortSignal.any([value.controller.signal, AbortSignal.timeout(Math.max(1, message.deadline_at_ms - Date.now()))]);
   const task = (async () => {
     const command = personalCommandClient(value.base, signal);
-    const result = await sendPersonalText(command, {
-      to: message.conversation_id, text: message.text, signal, receipt: true,
+    const input = {
+      to: message.conversation_id, signal,
       allowUnsealedGroup: config.allow_unsealed_group_ids?.includes(message.conversation_id) === true,
-    });
+    };
+    const result = message.command_type === "send_image"
+      ? await sendPersonalImage(command, {
+        ...input,
+        image: new Blob([Uint8Array.from(atob(message.image_base64 ?? ""), (char) => char.charCodeAt(0))], { type: message.image_type }),
+      })
+      : await sendPersonalText(command, { ...input, text: message.text, receipt: true });
     if (result.provider_message_id && message.client_message_id) {
       receipts.set(result.provider_message_id, message.client_message_id);
       if (receipts.size > 1_000) receipts.delete(receipts.keys().next().value);

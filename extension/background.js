@@ -459,9 +459,11 @@ function providerTabContext(tab, provider) {
 
 // Message-type support is fixed by the adapter and selected Shopee surface.
 function providerCommandCapabilities(status, context) {
-  return context.adapter.sendCommands.filter(command => context.adapter.id !== "shopee"
-    || command !== "send_video" || status?.surface === "new-webchat"
-    || status?.surface === "seller-centre");
+  return context.adapter.sendCommands.filter(command => {
+    if (context.adapter.id === "line_personal" && command === "send_image") return Boolean(context.config.image_server_url);
+    return context.adapter.id !== "shopee" || command !== "send_video"
+      || status?.surface === "new-webchat" || status?.surface === "seller-centre";
+  });
 }
 
 function invalidateBridgeVerification(tabId) {
@@ -1751,7 +1753,7 @@ async function prepareAndSendViaProvider(message, state = {}) {
       return { ok: false, error: "Reply image URL is not from the configured image server." };
     }
     const { response, imageType, bytes } = await withRequestTimeout(async (signal) => {
-      const response = await fetch(parsedUrl, { ...(adapter.id === "line_oa" ? { redirect: "error" } : {}), signal });
+      const response = await fetch(parsedUrl, { ...(["line_oa", "line_personal"].includes(adapter.id) ? { redirect: "error" } : {}), signal });
       const imageType = response.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
       const valid = response.ok && (commandType !== "send_image" || imageType.startsWith("image/"))
         && !(adapter.id === "shopee" && commandType === "send_video" && imageType !== "video/mp4");
@@ -3156,7 +3158,9 @@ async function handleLiveCommand(raw, context, socket) {
   if (typeof command.request_id !== "string" || !command.request_id) return;
   // Convert the worker's relative budget once, before queueing. Never compare
   // clocks across devices or give queued commands a fresh execution window.
-  const maxTimeoutMs = command.type === "send_video" || command.type === "send_file" ? 25_000 : 8_000;
+  const needsMediaUploadBudget = command.type === "send_video" || command.type === "send_file"
+    || (adapter.id === "line_personal" && command.type === "send_image");
+  const maxTimeoutMs = needsMediaUploadBudget ? 25_000 : 8_000;
   const localTimeoutMs = command.execution_budget_ms === undefined ? maxTimeoutMs
     : Number.isFinite(command.execution_budget_ms) ? Math.max(0, Math.min(maxTimeoutMs, command.execution_budget_ms)) : 0;
   command.deadline_at_ms = Date.now() + localTimeoutMs;

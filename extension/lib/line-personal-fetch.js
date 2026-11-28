@@ -1,22 +1,24 @@
 // LINEJS supplies request-specific deadlines (including 180-second long polls).
 // The outer ceiling must allow those requests to finish while keeping Stop
 // immediately abortable. It also bounds requests with no upstream deadline.
-export function createBrowserFetch(signal, { fetch = globalThis.fetch, timeoutMs = 195_000, maxObsBytes } = {}) {
+export function createBrowserFetch(signal, { fetch = globalThis.fetch, timeoutMs = 195_000, maxObsBytes, imageServerUrl, maxImageBytes } = {}) {
   return async (input, init) => {
     signal.throwIfAborted();
     const request = new Request(input, init);
-    const boundObs = maxObsBytes && new URL(request.url).origin === "https://obs.line-apps.com";
+    const origin = new URL(request.url).origin;
+    const maxBytes = origin === "https://obs.line-apps.com" ? maxObsBytes
+      : imageServerUrl && origin === new URL(imageServerUrl).origin ? maxImageBytes : undefined;
     const response = await fetch(request, {
       signal: AbortSignal.any([request.signal, signal, AbortSignal.timeout(timeoutMs)]),
-      ...(boundObs ? { redirect: "error" } : {}),
+      ...(maxBytes ? { redirect: "error" } : {}),
     });
     if (!response.ok) {
       const error = new Error("LINE_HTTP_REQUEST_FAILED");
       error.httpStatus = response.status;
       throw error;
     }
-    if (boundObs && response.body) {
-      if (Number(response.headers.get("content-length")) > maxObsBytes) {
+    if (maxBytes && response.body) {
+      if (Number(response.headers.get("content-length")) > maxBytes) {
         await response.body.cancel();
         throw new Error("LINE_PERSONAL_IMAGE_TOO_LARGE");
       }
@@ -24,7 +26,7 @@ export function createBrowserFetch(signal, { fetch = globalThis.fetch, timeoutMs
       const body = response.body.pipeThrough(new TransformStream({
         transform(chunk, controller) {
           size += chunk.byteLength;
-          if (size > maxObsBytes) throw new Error("LINE_PERSONAL_IMAGE_TOO_LARGE");
+          if (size > maxBytes) throw new Error("LINE_PERSONAL_IMAGE_TOO_LARGE");
           controller.enqueue(chunk);
         },
       }));

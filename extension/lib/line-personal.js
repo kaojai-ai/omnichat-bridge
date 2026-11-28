@@ -20,7 +20,7 @@ export const LINE_PERSONAL_ORIGINS = ["https://legy.line-apps.com/", "https://ob
     chatUrlForAccount: (account) => `${pageUrl()}${id(account?.provider_account_id) ? `?account=${encodeURIComponent(account.provider_account_id)}` : ""}`,
     matchesUrl, matchesPage: matchesUrl, normalizeAccount,
     capabilities: ["account_detection", "message_observation", "message_recovery"],
-    sendCommands: ["send_text"],
+    sendCommands: ["send_text", "send_image"],
     providerStatusReady: (status) => status?.ok === true && status.account_access_verified === true,
     providerStatusHealthy: (status) => status?.ok === true && status.realtime_connected === true,
     configOrigins: account => [account.events_url, account.api_url, account.logs_url, account.image_server_url],

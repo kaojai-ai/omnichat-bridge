@@ -136,10 +136,68 @@ export async function sendPersonalText(base, input) {
     if (capability?.specVersion !== 2) return { status: "not_dispatched", stage: "preparation", code: "RECIPIENT_E2EE_UNSUPPORTED" };
   }
   const result = await sendEncryptedText(base, input);
-  if (/^[cr]/i.test(input.to) && input.allowUnsealedGroup === true
-    && result.status === "not_dispatched" && result.code === "LINE_REQUEST_REJECTED"
-    && result.diagnostic_stage === "group_member_key_lookup" && result.provider_code === "E2EE_RETRY_PLAIN") {
+  if (maySendUnsealedGroup(input, result)) {
     return sendUnsealedText(base, input);
   }
   return result;
+}
+
+function maySendUnsealedGroup(input, result) {
+  return /^[cr]/i.test(input.to) && input.allowUnsealedGroup === true
+    && result.status === "not_dispatched" && result.code === "LINE_REQUEST_REJECTED"
+    && result.diagnostic_stage === "group_member_key_lookup" && result.provider_code === "E2EE_RETRY_PLAIN";
+}
+
+async function sendUnsealedImage(base, { to, image, filename, signal }) {
+  if (signal.aborted) return failure("not_dispatched", "preparation", signal.reason, signal);
+  try {
+    // OBS's reqseq upload creates the unsealed message for the recipient.
+    const { objId } = await base.obs.uploadObjTalk(to, image.type === "image/gif" ? "gif" : "image", image, undefined, filename);
+    return imageReceipt(objId);
+  } catch (error) {
+    return failure("uncertain", "provider_dispatch", error, signal);
+  }
+}
+
+export async function sendPersonalImage(base, input) {
+  const { to, image, signal } = input;
+  const extension = new Map([["image/jpeg", "jpg"], ["image/png", "png"], ["image/gif", "gif"], ["image/webp", "webp"]]).get(image?.type);
+  if (typeof to !== "string" || !/^[ucr][a-f0-9]{32}$/.test(to) || !extension || !image.size || image.size > 10 * 1024 * 1024) {
+    return { status: "not_dispatched", stage: "preparation", code: "INVALID_IMAGE" };
+  }
+  if (signal.aborted) return failure("not_dispatched", "preparation", signal.reason, signal);
+  const filename = `image.${extension}`;
+  if (to.startsWith("u")) {
+    let capability;
+    try { capability = await base.talk.negotiateE2EEPublicKey({ mid: to }); }
+    catch (error) { return failure("not_dispatched", "preparation", error, signal); }
+    if (capability?.specVersion === -1) return sendUnsealedImage(base, { ...input, filename });
+    if (capability?.specVersion !== 2) return { status: "not_dispatched", stage: "preparation", code: "RECIPIENT_E2EE_UNSUPPORTED" };
+  }
+  if (to.startsWith("r")) return { status: "not_dispatched", stage: "preparation", code: "RECIPIENT_E2EE_UNSUPPORTED" };
+  const sendMessage = base.talk.sendMessage.bind(base.talk);
+  let dispatched = false;
+  // This client belongs to this command. Observe the send separately from OBS
+  // staging and suppress the SDK's implicit retry on an E2EE rejection.
+  base.talk.sendMessage = (message) => {
+    signal.throwIfAborted();
+    dispatched = true;
+    return sendMessage({ ...message, e2ee: true });
+  };
+  try {
+    const result = await base.obs.uploadMediaByE2EE({ data: image, filename, oType: extension === "gif" ? "gif" : "image", to });
+    return imageReceipt(result?.id);
+  } catch (error) {
+    if (dispatched) return failure("uncertain", "provider_dispatch", error, signal);
+    const result = failure("not_dispatched", "encryption", error, signal);
+    if (maySendUnsealedGroup(input, result)) return sendUnsealedImage(base, { ...input, filename });
+    return result;
+  }
+}
+
+function imageReceipt(id) {
+  if (typeof id !== "string" || !/^\d{1,32}$/.test(id)) {
+    return { status: "uncertain", stage: "provider_dispatch", code: "LINE_IMAGE_RECEIPT_MISSING" };
+  }
+  return { status: "accepted", stage: "completed", provider_message_id: id };
 }
