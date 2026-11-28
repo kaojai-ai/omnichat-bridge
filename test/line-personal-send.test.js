@@ -335,10 +335,10 @@ function imageFixture({ upload, send } = {}) {
 }
 
 test("LINE Personal image sends a sealed message and returns its LINE receipt", async () => {
-  const { base, dispatched, unsealedUploads } = imageFixture();
+  const { base, dispatched, unsealedUploads } = imageFixture({ send: () => ({ id: "5678" }) });
   const result = await sendPersonalImage(base, { to: group, image, signal: new AbortController().signal });
   assert.equal(result.status, "accepted");
-  assert.equal(result.provider_message_id, "private-provider-id");
+  assert.equal(result.provider_message_id, "5678");
   assert.equal(dispatched.length, 1);
   assert.equal(dispatched[0].e2ee, true);
   assert.equal(unsealedUploads.length, 0);
@@ -361,6 +361,15 @@ test("LINE Personal image uses unsealed group upload only after opted-in member-
 test("LINE Personal image does not retry after an uncertain dispatch", async () => {
   const { base, dispatched, unsealedUploads } = imageFixture({ send() { throw new TypeError("transport failed"); } });
   const result = await sendPersonalImage(base, { to: group, image, allowUnsealedGroup: true, signal: new AbortController().signal });
+  assert.equal(result.status, "uncertain");
+  assert.equal(dispatched.length, 1);
+  assert.equal(unsealedUploads.length, 0);
+});
+
+test("LINE Personal image without a message receipt remains uncertain", async () => {
+  const { base, dispatched, unsealedUploads } = imageFixture();
+  const result = await sendPersonalImage(base, { to: group, image, signal: new AbortController().signal });
+  assert.equal(result.code, "LINE_IMAGE_RECEIPT_MISSING");
   assert.equal(result.status, "uncertain");
   assert.equal(dispatched.length, 1);
   assert.equal(unsealedUploads.length, 0);

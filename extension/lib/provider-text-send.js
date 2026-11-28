@@ -153,8 +153,7 @@ async function sendUnsealedImage(base, { to, image, filename, signal }) {
   try {
     // OBS's reqseq upload creates the unsealed message for the recipient.
     const { objId } = await base.obs.uploadObjTalk(to, image.type === "image/gif" ? "gif" : "image", image, undefined, filename);
-    if (!objId) return { status: "uncertain", stage: "provider_dispatch", code: "LINE_IMAGE_RECEIPT_MISSING" };
-    return { status: "accepted", stage: "completed", ...(/^\d{1,32}$/.test(objId) ? { provider_message_id: objId } : {}) };
+    return imageReceipt(objId);
   } catch (error) {
     return failure("uncertain", "provider_dispatch", error, signal);
   }
@@ -187,11 +186,18 @@ export async function sendPersonalImage(base, input) {
   };
   try {
     const result = await base.obs.uploadMediaByE2EE({ data: image, filename, oType: extension === "gif" ? "gif" : "image", to });
-    return { status: "accepted", stage: "completed", ...(typeof result?.id === "string" ? { provider_message_id: result.id } : {}) };
+    return imageReceipt(result?.id);
   } catch (error) {
     if (dispatched) return failure("uncertain", "provider_dispatch", error, signal);
     const result = failure("not_dispatched", "encryption", error, signal);
     if (maySendUnsealedGroup(input, result)) return sendUnsealedImage(base, { ...input, filename });
     return result;
   }
+}
+
+function imageReceipt(id) {
+  if (typeof id !== "string" || !/^\d{1,32}$/.test(id)) {
+    return { status: "uncertain", stage: "provider_dispatch", code: "LINE_IMAGE_RECEIPT_MISSING" };
+  }
+  return { status: "accepted", stage: "completed", provider_message_id: id };
 }
