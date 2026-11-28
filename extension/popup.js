@@ -23,7 +23,7 @@ import "./lib/provider-adapters.js";
 import "./lib/shopee-adapter.js";
 import "./lib/line-oa.js";
 import "./lib/line-personal.js";
-import { selectableProviders, activateProvider } from "./lib/provider-navigation.js";
+import { activateProvider } from "./lib/provider-navigation.js";
 import { activeSyncAccount, currentTabSyncAccounts, hydrateDetectedAccounts, popupAccountsForSession } from "./lib/popup-accounts.js";
 import { createCoalescedRefresh, syncProgressPresentation } from "./lib/popup-sync-progress.js";
 import { accountCapabilityStatus, accountCapabilitySummary, currentAccountSyncFailure, accountConnectionStatus, accountDiscoveryStatus, sessionConnectionStatus } from "./lib/popup-status.js";
@@ -95,17 +95,6 @@ const consentLabel = consentScreen.querySelector(".consent");
 let detectingAccount = true;
 let pendingAction = "";
 let storedConfig = emptyConfig();
-let hiddenFeatures = false;
-const heartButton = document.querySelector("#hidden-features");
-function renderHiddenFeatures() { heartButton.setAttribute("aria-pressed", String(hiddenFeatures)); }
-heartButton.addEventListener("dblclick", () => {
-  const enabled = !hiddenFeatures;
-  void writeStorage({ [STORAGE.hiddenFeatures]: enabled }).then(() => {
-    hiddenFeatures = enabled;
-    renderHiddenFeatures();
-    renderDashboard();
-  }).catch((error) => reportPopupError("hidden_features", error));
-});
 let detectedAccounts = [];
 let pageAccounts = [];
 const retryingAccounts = new Set();
@@ -658,7 +647,7 @@ function renderDetectedAccounts() {
 function renderProviderSelector() {
   const selector = document.querySelector("#provider-selector");
   const options = document.querySelector("#provider-options");
-  const adapters = selectableProviders(providerAdapters.list(), storedConfig, hiddenFeatures);
+  const adapters = providerAdapters.list();
   if (activeProviderAdapter && !adapters.some((adapter) => adapter.id === activeProviderAdapter.id)) {
     activeProviderAdapter = null;
   }
@@ -680,7 +669,7 @@ function renderProviderSelector() {
       const label = document.createElement("span"); label.textContent = adapter.id === "shopee" ? "SHOPEE" : adapter.displayName;
       button.append(logo, label);
       button.addEventListener("click", () => {
-        void activateProvider(adapter, storedConfig, chrome, hiddenFeatures).catch(error => renderDashboard(error.message || "Could not open the provider tab. Try again.", true));
+        void activateProvider(adapter, storedConfig, chrome).catch(error => renderDashboard(error.message || "Could not open the provider tab. Try again.", true));
       });
       cards.append(button);
     }
@@ -694,7 +683,7 @@ function renderProviderSelector() {
     button.append(logo, label);
     button.addEventListener("click", () => {
       selector.open = false;
-      void activateProvider(adapter, storedConfig, chrome, hiddenFeatures).catch(error => renderDashboard(error.message || "Could not open the provider tab. Try again.", true));
+      void activateProvider(adapter, storedConfig, chrome).catch(error => renderDashboard(error.message || "Could not open the provider tab. Try again.", true));
     });
     options.append(button);
   }
@@ -1138,7 +1127,6 @@ function renderLogs() {
 async function refreshStoredState() {
   const stored = await readStorage([
     STORAGE.config,
-    STORAGE.hiddenFeatures,
     STORAGE.consent,
     STORAGE.detectedAccounts,
     STORAGE.status,
@@ -1161,8 +1149,6 @@ async function refreshStoredState() {
     return;
   }
   storedConfig = configOrEmpty(stored[STORAGE.config]);
-  hiddenFeatures = stored[STORAGE.hiddenFeatures] === true;
-  renderHiddenFeatures();
   renderProviderSelector();
   storedStatus = stored[STORAGE.status] ?? null;
   scanStates = stored[STORAGE.scanState] ?? null;
@@ -1289,7 +1275,6 @@ async function load() {
   const [stored, [activeTab]] = await Promise.all([
     readStorage([
       STORAGE.config,
-      STORAGE.hiddenFeatures,
       STORAGE.consent,
       STORAGE.detectedAccounts,
       STORAGE.status,
@@ -1306,8 +1291,6 @@ async function load() {
   ]);
   storedConsent = stored[STORAGE.consent] ?? null;
   storedConfig = configOrEmpty(stored[STORAGE.config]);
-  hiddenFeatures = stored[STORAGE.hiddenFeatures] === true;
-  renderHiddenFeatures();
   renderProviderSelector();
   storedStatus = stored[STORAGE.status] ?? null;
   scanStates = stored[STORAGE.scanState] ?? null;
@@ -1405,7 +1388,7 @@ syncButton.addEventListener("click", async () => {
   }
   if (!isProviderChatTab && activeProviderAdapter) {
     try {
-      await activateProvider(activeProviderAdapter, storedConfig, chrome, hiddenFeatures);
+      await activateProvider(activeProviderAdapter, storedConfig, chrome);
     } catch (error) {
       renderDashboard(error.message || "Could not open the provider tab. Try again.", true);
     }
@@ -1818,7 +1801,7 @@ const scheduleStoredRefresh = createCoalescedRefresh(async () => {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
-  if (changes[STORAGE.hiddenFeatures] || changes[STORAGE.forwardLog] || changes[STORAGE.config] || changes[STORAGE.consent] || changes[STORAGE.deviceName] || changes[STORAGE.detectedAccounts] || changes[STORAGE.status] || changes[STORAGE.scanState] || changes[STORAGE.pending] || changes[STORAGE.live] || changes[STORAGE.commandTab] || changes[STORAGE.unattendedRecovery] || changes[STORAGE.language] || changes[STORAGE.extensionUpdate]) {
+  if (changes[STORAGE.forwardLog] || changes[STORAGE.config] || changes[STORAGE.consent] || changes[STORAGE.deviceName] || changes[STORAGE.detectedAccounts] || changes[STORAGE.status] || changes[STORAGE.scanState] || changes[STORAGE.pending] || changes[STORAGE.live] || changes[STORAGE.commandTab] || changes[STORAGE.unattendedRecovery] || changes[STORAGE.language] || changes[STORAGE.extensionUpdate]) {
     stateRefreshPending = true;
     scheduleStoredRefresh();
   }

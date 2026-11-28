@@ -38,12 +38,10 @@ for the referenced notice.
 
 For assistant-guided setup with any compatible inbox, use the [Omnichat Bridge setup skill](skills/omnichat-bridge-setup/SKILL.md). It follows the [Agent Skills specification](https://agentskills.io/specification) and includes a KaoJai.ai preset. Import the whole skill folder using your assistant’s skill setup instructions.
 
-### LINE Personal (text MVP)
+### LINE Personal
 
 LINE Personal uses an extension-owned connection tab, not the LINE OA website.
-Build with `pnpm build` and load `tmp/extension` unpacked. Double-click the
-heart in the popup footer to enable hidden features; it turns black. Double-click
-it again to hide them. The setting persists on this browser.
+Build with `pnpm build` and load `tmp/extension` unpacked.
 
 Select **LINE Personal** in the provider dropdown to open its connection/setup
 page, click **Connect** and approve optional LINE host access, then connect
@@ -51,9 +49,7 @@ with the QR/PIN on your phone and copy the detected account ID
 into the LINE Personal setup in your server's Admin. Import the resulting
 version 3 account configuration to enable forwarding. Do not add an incomplete
 LINE Personal entry to `accounts`: account entries still require the verified
-ID and server-issued settings. Existing configured LINE Personal accounts also
-remain selectable when hidden features are off. Selecting a provider focuses its existing
-tab when available.
+ID and server-issued settings. Selecting a provider focuses its existing tab when available.
 
 LINE Personal uses direct HTTPS Talk RPC rather than LINEJS's extra LEGY `/enc`
 envelope, which began returning 404 on 18 November 2026

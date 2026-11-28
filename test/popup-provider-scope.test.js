@@ -1,5 +1,4 @@
 import vm from "node:vm";
-import { selectableProviders } from "../extension/lib/provider-navigation.js";
 import { createAccountSyncCoordinator } from "../extension/lib/sync-coordinator.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -21,9 +20,9 @@ test("replaces the accounts heading with a provider selector", () => {
   assert.match(css, /\.provider-selector summary/);
 });
 
-for (const [configuredPersonal, setupEnabled] of [[false, false], [true, false], [false, true]]) {
+for (const configuredPersonal of [false, true]) {
   for (const activeId of [null, "shopee", "line_oa"]) {
-    test(`provider selector ${configuredPersonal || setupEnabled ? "includes enabled" : "hides unconfigured"} LINE Personal (hidden features: ${setupEnabled}, active: ${activeId})`, async () => {
+    test(`provider selector includes LINE Personal (configured: ${configuredPersonal}, active: ${activeId})`, async () => {
       const nodes = new Map();
       const element = () => ({ children: [], handlers: {}, dataset: {}, setAttribute() {}, removeAttribute(name) { delete this[name]; },
         replaceChildren() { this.children = []; }, append(...children) { this.children.push(...children); },
@@ -34,9 +33,9 @@ for (const [configuredPersonal, setupEnabled] of [[false, false], [true, false],
       const activations = [];
       const scope = vm.createContext({
         document: { querySelector(id) { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); }, createElement: element },
-        providerAdapters: { list: () => adapters }, storedConfig: { accounts }, hiddenFeatures: setupEnabled, activeProviderAdapter: adapters.find(adapter => adapter.id === activeId) ?? null,
+        providerAdapters: { list: () => adapters }, storedConfig: { accounts }, activeProviderAdapter: adapters.find(adapter => adapter.id === activeId) ?? null,
         t: key => key === "selectProvider" ? "Select a channel" : key,
-        selectableProviders, activateProvider: async adapter => activations.push(adapter.id), chrome: {},
+        activateProvider: async adapter => activations.push(adapter.id), chrome: {},
         renderDashboard() { throw new Error("Provider activation should succeed"); },
       });
       const start = popupSource.indexOf("function renderProviderSelector(");
@@ -50,8 +49,7 @@ for (const [configuredPersonal, setupEnabled] of [[false, false], [true, false],
         assert.equal(nodes.get("#selected-provider-logo").src, undefined);
       }
       const options = nodes.get("#provider-options").children;
-      const expected = adapters.filter(adapter => adapter.id !== activeId
-        && (adapter.id !== "line_personal" || configuredPersonal || setupEnabled));
+      const expected = adapters.filter(adapter => adapter.id !== activeId);
       assert.deepEqual(options.map(button => button.children[1].textContent),
         expected.map(adapter => adapter.id === "shopee" ? "SHOPEE" : adapter.displayName));
       options.at(-1).handlers.click();
