@@ -1,6 +1,6 @@
 ---
-name: omnichat-line-personal
-description: Set up or troubleshoot Omnichat Bridge in Chrome on a personal computer, cloud desktop, VPS, or VM. Focus on LINE Personal pairing and end-to-end verification, with setup paths for Shopee Seller Chat and LINE Official Account.
+name: omnichat-bridge-setup
+description: Install, configure, and verify Omnichat Bridge in Chrome for LINE Personal, Shopee Seller Chat, or LINE Official Account. Use for guided setup and troubleshooting on a workstation, cloud desktop, VPS, or VM with any compatible unified inbox.
 ---
 
 # Set up Omnichat Bridge
