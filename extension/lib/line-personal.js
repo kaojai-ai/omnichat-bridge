@@ -28,6 +28,13 @@ export const LINE_PERSONAL_ORIGINS = ["https://legy.line-apps.com/", "https://ob
       if (version !== 3 || !id(value?.provider_account_id)) throw new Error("LINE Personal requires version 3 and a verified personal account ID.");
       if (typeof value.hmac_secret !== "string" || !value.hmac_secret.trim()) throw new Error("HMAC secret is required.");
       const result = { provider: "line_personal", provider_account_id: value.provider_account_id, hmac_secret: value.hmac_secret.trim() };
+      if (value.allow_unsealed_group_ids !== undefined) {
+        const groups = value.allow_unsealed_group_ids;
+        if (!Array.isArray(groups) || groups.length > 100 || groups.some(group => typeof group !== "string" || !/^[cr][a-f0-9]{32}$/.test(group))) {
+          throw new Error("allow_unsealed_group_ids must contain valid LINE group IDs.");
+        }
+        result.allow_unsealed_group_ids = [...new Set(groups)];
+      }
       for (const field of ["events_url", "api_url", "logs_url", "image_server_url"]) {
         if (!value[field] && ["logs_url", "image_server_url"].includes(field)) continue;
         let url;

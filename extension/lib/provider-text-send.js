@@ -15,7 +15,7 @@ const PROVIDER_CODES = new Set([
   "NOT_AVAILABLE_USER", "NOT_AUTHORIZED_DEVICE", "INVALID_MID", "NOT_A_MEMBER",
   "NOT_AUTHORIZED_SESSION", "NOT_AUTHENTICATED", "ABUSE_BLOCK", "NOT_FRIEND",
   "BLOCK_FRIEND", "NOT_ALLOWED_SECONDARY_DEVICE", "FEATURE_RESTRICTED",
-  "E2EE_INVALID_PROTOCOL", "E2EE_RETRY_ENCRYPT", "E2EE_UPDATE_SENDER_KEY",
+  "E2EE_INVALID_PROTOCOL", "E2EE_RETRY_ENCRYPT", "E2EE_RETRY_PLAIN", "E2EE_UPDATE_SENDER_KEY",
   "E2EE_RECREATE_GROUP_KEY", "E2EE_GROUP_TOO_MANY_MEMBERS",
   "E2EE_UPDATE_RECEIVER_KEY", "E2EE_INVALID_ARGUMENT", "E2EE_INVALID_VERSION",
   "E2EE_SENDER_DISABLED", "E2EE_RECEIVER_DISABLED", "E2EE_SENDER_NOT_ALLOWED",
@@ -123,9 +123,8 @@ export async function sendUnsealedText(base, { to, text, signal, onStage, receip
   return dispatch(base, { to, text, e2ee: false }, { signal, onStage, receipt }, "UNSEALED_TEXT_SEND_ACCEPTED");
 }
 
-/** Select the native peer capability before dispatch. Errors never trigger a
- * plaintext retry. Unsupported direct peers (e.g. OA) use LINE transport;
- * E2EE-capable direct chats and all groups always take the encrypted path. */
+/** Groups start sealed. An opted-in group may use LINE transport when its
+ * member-key lookup explicitly requests it before any send. */
 export async function sendPersonalText(base, input) {
   const invalid = validate(input);
   if (invalid) return invalid;
@@ -136,5 +135,11 @@ export async function sendPersonalText(base, input) {
     if (capability?.specVersion === -1) return sendUnsealedText(base, input);
     if (capability?.specVersion !== 2) return { status: "not_dispatched", stage: "preparation", code: "RECIPIENT_E2EE_UNSUPPORTED" };
   }
-  return sendEncryptedText(base, input);
+  const result = await sendEncryptedText(base, input);
+  if (/^[cr]/i.test(input.to) && input.allowUnsealedGroup === true
+    && result.status === "not_dispatched" && result.code === "LINE_REQUEST_REJECTED"
+    && result.diagnostic_stage === "group_member_key_lookup" && result.provider_code === "E2EE_RETRY_PLAIN") {
+    return sendUnsealedText(base, input);
+  }
+  return result;
 }
