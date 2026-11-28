@@ -38,6 +38,28 @@ for (const [name, code] of [
   });
 }
 
+test("LINEJS group key lookup failure is distinct from a send failure", async () => {
+  const group = `c${"a".repeat(32)}`;
+  const rejectRequest = (method) => {
+    throw Object.assign(new Error(`Request internal failed, ${method}(/S4) -> private response`), {
+      name: "RequestError", data: { code: "E2EE_RECREATE_GROUP_KEY" },
+    });
+  };
+  const lookup = fixture({ encrypt: () => rejectRequest("getLastE2EEGroupSharedKey") });
+  assert.deepEqual(await sendPersonalText(lookup.base, { to: group, text }), {
+    status: "not_dispatched", stage: "encryption", code: "LINE_REQUEST_REJECTED",
+    diagnostic_stage: "group_key_lookup", provider_code: "E2EE_RECREATE_GROUP_KEY",
+  });
+  assert.equal(lookup.dispatched.length, 0);
+
+  const sending = fixture({ send: () => rejectRequest("sendMessage") });
+  assert.deepEqual(await sendPersonalText(sending.base, { to: group, text }), {
+    status: "uncertain", stage: "provider_dispatch", code: "LINE_REQUEST_REJECTED",
+    provider_code: "E2EE_RECREATE_GROUP_KEY",
+  });
+  assert.equal(sending.dispatched.length, 1);
+});
+
 test("cancellation while encryption is pending prevents dispatch", async () => {
   const controller = new AbortController();
   let resolveEncryption;

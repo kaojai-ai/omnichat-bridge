@@ -21,7 +21,7 @@ import {
 test("LINE Personal group encryption diagnostics keep only allowlisted provider errors", () => {
   const failure = {
     diagnostic_version: 1, provider: "line_personal", operation: "send",
-    stage: "encryption", native_error_code: "NOT_A_MEMBER",
+    stage: "group_key_lookup", native_error_code: "E2EE_GROUP_TOO_MANY_MEMBERS",
   };
   assert.deepEqual(sanitizeLogDetails({ ...failure, message_text: "private reply" }), failure);
 

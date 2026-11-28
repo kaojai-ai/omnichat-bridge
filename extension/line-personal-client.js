@@ -256,7 +256,7 @@ async function handle(message) {
           diagnostic_version: 1,
           provider: "line_personal",
           operation: "send",
-          stage: result.stage,
+          stage: result.diagnostic_stage ?? result.stage,
           ...(result.provider_code ? { native_error_code: result.provider_code } : {}),
         },
       } : {}),

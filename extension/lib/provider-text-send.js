@@ -16,6 +16,7 @@ const PROVIDER_CODES = new Set([
   "NOT_AUTHORIZED_SESSION", "NOT_AUTHENTICATED", "ABUSE_BLOCK", "NOT_FRIEND",
   "BLOCK_FRIEND", "NOT_ALLOWED_SECONDARY_DEVICE", "FEATURE_RESTRICTED",
   "E2EE_INVALID_PROTOCOL", "E2EE_RETRY_ENCRYPT", "E2EE_UPDATE_SENDER_KEY",
+  "E2EE_RECREATE_GROUP_KEY", "E2EE_GROUP_TOO_MANY_MEMBERS",
   "E2EE_UPDATE_RECEIVER_KEY", "E2EE_INVALID_ARGUMENT", "E2EE_INVALID_VERSION",
   "E2EE_SENDER_DISABLED", "E2EE_RECEIVER_DISABLED", "E2EE_SENDER_NOT_ALLOWED",
   "E2EE_RECEIVER_NOT_ALLOWED", "E2EE_PRIMARY_NOT_SUPPORT", "MUST_REFRESH_V3_TOKEN",
@@ -34,8 +35,13 @@ function failure(status, stage, error, signal) {
   const code = signal?.aborted ? "REQUEST_CANCELLED"
     : ERROR_CODES.get(error?.name) ?? "LINE_REQUEST_FAILED";
   const providerCode = error?.data?.code;
+  // LINEJS includes the RPC name in RequestError, with provider data after it.
+  // Keep only the fixed diagnostic stage and leave the wire stage unchanged.
+  const groupKeyLookupFailed = stage === "encryption" && error?.name === "RequestError"
+    && /^Request internal failed, (?:getLastE2EEGroupSharedKey|getE2EEGroupSharedKey)\(/.test(error.message);
   return {
     status, stage, code,
+    ...(groupKeyLookupFailed ? { diagnostic_stage: "group_key_lookup" } : {}),
     ...(isLineProviderErrorCode(providerCode) ? { provider_code: providerCode } : {}),
   };
 }
@@ -68,7 +74,7 @@ async function dispatch(base, message, { signal, onStage, receipt = false }, acc
  * After entering sendMessage, any error is conservatively uncertain. Never
  * downgrade encryption and never automatically retry either phase.
  *
- * @returns {Promise<{status: "accepted" | "not_dispatched" | "uncertain", stage: string, code: string, provider_code?: string}>}
+ * @returns {Promise<{status: "accepted" | "not_dispatched" | "uncertain", stage: string, code: string, provider_code?: string, diagnostic_stage?: string}>}
  */
 export async function sendEncryptedText(base, { to, text, signal, onStage, receipt = false }) {
   const invalid = validate({ to, text, signal });
