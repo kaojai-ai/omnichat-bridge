@@ -5,7 +5,8 @@ import { BaseClient } from "@evex-dev/linejs/base";
 import QRCode from "qrcode";
 import { createBrowserFetch } from "./lib/line-personal-fetch.js";
 import { personalSessionStorage } from "./lib/line-personal-storage.js";
-import { personalTextMessage } from "./lib/line-personal-message.js";
+import { personalMessage } from "./lib/line-personal-message.js";
+import { MAX_PERSONAL_IMAGE_BYTES, uploadPersonalImage } from "./lib/line-personal-image.js";
 import { sendPersonalText } from "./lib/provider-text-send.js";
 import { personalCommandClient } from "./lib/line-personal-command.js";
 import { createPersonalProfiles } from "./lib/line-personal-profiles.js";
@@ -64,17 +65,35 @@ async function account() {
   await chrome.runtime.sendMessage({ type: "accounts_detected", provider: "line_personal", accounts: [result] });
   return { ok: true, accounts: [result] };
 }
-async function queue(value, raw, captureMethod) {
+async function queue(value, raw, captureMethod, captureSignal = value.controller.signal) {
   if (!active(value)) throw new DOMException("Connection stopped", "AbortError");
-  if (!await configured(value)) throw new Error("ACCOUNT_NOT_CONFIGURED");
+  const config = await configured(value);
+  if (!config) throw new Error("ACCOUNT_NOT_CONFIGURED");
   if (raw.from === value.base.profile.mid && value.replyInFlight) await value.replyInFlight;
-  const normalized = await personalTextMessage(value.base, raw, value.base.profile.mid, captureMethod);
+  const normalized = await personalMessage(value.base, raw, value.base.profile.mid, captureMethod, async (image) => {
+    const signal = AbortSignal.any([value.controller.signal, captureSignal, AbortSignal.timeout(15_000)]);
+    try {
+      const client = personalCommandClient(value.base, signal, {
+        maxObsBytes: MAX_PERSONAL_IMAGE_BYTES + 65_536,
+      });
+      const url = await uploadPersonalImage(client, image, config, signal);
+      if (url) return url;
+    } catch {
+      // Images can be retried through history without stopping subsequent messages.
+    }
+    if (captureSignal.aborted) captureSignal.throwIfAborted();
+    if (active(value)) void chrome.runtime.sendMessage({
+      type: "record_log", area: "provider", level: "warn", event: "personal_image_unavailable",
+      details: { provider: "line_personal", capture_method: captureMethod },
+    }).catch(() => {});
+  });
   const message = await value.profiles.enrich(normalized, value.base.profile.mid);
   if (!message || !active(value)) return;
   const correlation = receipts.get(message.id);
   if (correlation) message.client_message_id = correlation;
   const result = await chrome.runtime.sendMessage({ type: "queue_messages", provider: "line_personal", messages: [message], flush: true });
   if (!result?.ok || result.latest_cursor?.message_id !== message.id) throw new Error("MESSAGE_QUEUE_UNAVAILABLE");
+  return true;
 }
 function requestLinePersonalAccess() {
   return chrome.permissions.request({ origins: permissionPatterns(LINE_PERSONAL_ORIGINS) });
@@ -208,7 +227,7 @@ async function history(value, signal) {
     const messages = box.lastMessages?.length ? box.lastMessages : await reader.talk.getRecentMessagesV2({ messageBoxId: mid, messagesCount: 25 });
     for (const raw of (Array.isArray(messages) ? messages : messages?.messages ?? []).slice(-25)) {
       signal.throwIfAborted();
-      await queue(value, raw, "history_recovery"); recovered++;
+      if (await queue(value, raw, "history_recovery", signal)) recovered++;
     }
     try { port.postMessage({ kind: "provider_sync_activity", ...value.historyRequest }); } catch {}
   }

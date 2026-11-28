@@ -60,6 +60,11 @@ without LINE Letter Sealing when LINE explicitly requests it during group
 member-key lookup. Other encryption errors stop the send. Include only groups
 whose owners have approved unsealed sends.
 
+LINE Personal captures JPEG, PNG, GIF, and WebP images up to 3 MiB. Its scoped
+`events_url` must support the signed `/media` upload route. Deploy the collector
+before rolling out the extension. Use **Sync messages** to recover recent images
+that LINE still makes available.
+
 | Field | Meaning |
 | --- | --- |
 | `events_url` | HTTPS batch receiver; its path is server-defined. |
