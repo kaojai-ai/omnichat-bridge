@@ -26,6 +26,14 @@ export function isLineProviderErrorCode(code) {
   return PROVIDER_CODES.has(code);
 }
 
+const ENCRYPTION_REQUEST_STAGES = new Map([
+  ["getLastE2EEGroupSharedKey", "group_key_lookup"],
+  ["getE2EEGroupSharedKey", "group_key_lookup"],
+  ["getLastE2EEPublicKeys", "group_member_key_lookup"],
+  ["registerE2EEGroupKey", "group_key_registration"],
+  ["negotiateE2EEPublicKey", "peer_key_lookup"],
+]);
+
 function notify(onStage, stage) {
   // Diagnostic observers must not interrupt or retry a send.
   try { onStage?.(stage); } catch { /* Only diagnostic presentation failed. */ }
@@ -34,14 +42,15 @@ function notify(onStage, stage) {
 function failure(status, stage, error, signal) {
   const code = signal?.aborted ? "REQUEST_CANCELLED"
     : ERROR_CODES.get(error?.name) ?? "LINE_REQUEST_FAILED";
-  const providerCode = error?.data?.code;
+  const providerCode = error?.data?.code ?? error?.data?.e?.code;
   // LINEJS includes the RPC name in RequestError, with provider data after it.
   // Keep only the fixed diagnostic stage and leave the wire stage unchanged.
-  const groupKeyLookupFailed = stage === "encryption" && error?.name === "RequestError"
-    && /^Request internal failed, (?:getLastE2EEGroupSharedKey|getE2EEGroupSharedKey)\(/.test(error.message);
+  const requestMethod = stage === "encryption" && error?.name === "RequestError"
+    ? /^Request internal failed, ([A-Za-z0-9]+)\(/.exec(error.message)?.[1] : undefined;
+  const diagnosticStage = ENCRYPTION_REQUEST_STAGES.get(requestMethod);
   return {
     status, stage, code,
-    ...(groupKeyLookupFailed ? { diagnostic_stage: "group_key_lookup" } : {}),
+    ...(diagnosticStage ? { diagnostic_stage: diagnosticStage } : {}),
     ...(isLineProviderErrorCode(providerCode) ? { provider_code: providerCode } : {}),
   };
 }
