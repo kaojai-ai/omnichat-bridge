@@ -38,6 +38,28 @@ for (const [name, code] of [
   });
 }
 
+test("LINEJS group key lookup failure is distinct from a send failure", async () => {
+  const group = `c${"a".repeat(32)}`;
+  const rejectRequest = (method) => {
+    throw Object.assign(new Error(`Request internal failed, ${method}(/S4) -> private response`), {
+      name: "RequestError", data: { code: "E2EE_RECREATE_GROUP_KEY" },
+    });
+  };
+  const lookup = fixture({ encrypt: () => rejectRequest("getLastE2EEGroupSharedKey") });
+  assert.deepEqual(await sendPersonalText(lookup.base, { to: group, text }), {
+    status: "not_dispatched", stage: "encryption", code: "LINE_REQUEST_REJECTED",
+    diagnostic_stage: "group_key_lookup", provider_code: "E2EE_RECREATE_GROUP_KEY",
+  });
+  assert.equal(lookup.dispatched.length, 0);
+
+  const sending = fixture({ send: () => rejectRequest("sendMessage") });
+  assert.deepEqual(await sendPersonalText(sending.base, { to: group, text }), {
+    status: "uncertain", stage: "provider_dispatch", code: "LINE_REQUEST_REJECTED",
+    provider_code: "E2EE_RECREATE_GROUP_KEY",
+  });
+  assert.equal(sending.dispatched.length, 1);
+});
+
 test("cancellation while encryption is pending prevents dispatch", async () => {
   const controller = new AbortController();
   let resolveEncryption;
@@ -234,7 +256,7 @@ test("failed capability lookup and failed encryption never trigger an unsealed r
   assert.equal(encryption.dispatched.length, 0);
 });
 
-test("groups and rooms bypass direct-peer capability lookup and always require encryption", async () => {
+test("groups and rooms start encrypted without a direct-peer capability lookup", async () => {
   for (const prefix of ["c", "r"]) {
     const { base, encrypted, dispatched } = fixture();
     base.talk.negotiateE2EEPublicKey = async () => { throw new Error("Unexpected direct-peer lookup"); };
@@ -246,6 +268,33 @@ test("groups and rooms bypass direct-peer capability lookup and always require e
     assert.equal(dispatched.length, 1);
     assert.equal(dispatched[0].e2ee, true);
   }
+});
+
+test("an opted-in group can send once when LINE requests unsealed transport during member-key lookup", async () => {
+  const group = `c${"a".repeat(32)}`;
+  const rejected = (method, code) => {
+    throw Object.assign(new Error(`Request internal failed, ${method}(/S4) -> private response`), {
+      name: "RequestError", data: { e: { code } },
+    });
+  };
+  for (const [method, code, allowed, dispatches] of [
+    ["getLastE2EEPublicKeys", "E2EE_RETRY_PLAIN", true, 1],
+    ["getLastE2EEPublicKeys", "E2EE_RETRY_PLAIN", false, 0],
+    ["getLastE2EEPublicKeys", "NOT_FOUND", true, 0],
+    ["getLastE2EEGroupSharedKey", "E2EE_RETRY_PLAIN", true, 0],
+  ]) {
+    const sample = fixture({ encrypt: () => rejected(method, code) });
+    const result = await sendPersonalText(sample.base, { to: group, text, allowUnsealedGroup: allowed });
+    assert.equal(sample.encrypted.length, 1);
+    assert.equal(sample.dispatched.length, dispatches);
+    if (dispatches) assert.deepEqual(sample.dispatched, [{ to: group, text, e2ee: false }]);
+    else assert.equal(result.status, "not_dispatched");
+  }
+  const attempted = fixture({ send: () => rejected("sendMessage", "E2EE_RETRY_PLAIN") });
+  const result = await sendPersonalText(attempted.base, { to: group, text, allowUnsealedGroup: true });
+  assert.equal(result.status, "uncertain");
+  assert.equal(attempted.dispatched.length, 1);
+  assert.equal(attempted.dispatched[0].e2ee, true);
 });
 
 test("cancellation during capability lookup prevents either send mode from dispatching", async () => {

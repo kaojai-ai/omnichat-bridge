@@ -18,6 +18,19 @@ import {
   sanitizeLogDetails,
 } from "../extension/lib/logs.js";
 
+test("LINE Personal group encryption diagnostics keep only allowlisted provider errors", () => {
+  const failure = {
+    diagnostic_version: 1, provider: "line_personal", operation: "send",
+    stage: "group_key_lookup", native_error_code: "E2EE_GROUP_TOO_MANY_MEMBERS",
+  };
+  assert.deepEqual(sanitizeLogDetails({ ...failure, message_text: "private reply" }), failure);
+
+  const { native_error_code, ...expected } = failure;
+  assert.deepEqual(sanitizeLogDetails({ ...expected, native_error_code: "UNRECOGNIZED_ERROR" }), {
+    ...expected, provider_code_present: true,
+  });
+});
+
 test("background accepts route diagnostics and stores sanitized correlation details", async () => {
   const source = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
   const allowStart = source.indexOf("const INBOUND_LOG_MESSAGES =");

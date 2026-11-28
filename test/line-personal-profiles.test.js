@@ -43,13 +43,24 @@ test("timeout aborts only metadata lookup and still returns the incoming ID", as
  assert.deepEqual((await profiles.enrich(message(), own)).participant, { id: peer });
  assert.equal(signal.aborted, true);
 });
-test("never fetches own outgoing account/group target or trusts another contact identity", async () => {
+test("never fetches the linked account or group as a contact or trusts another contact identity", async () => {
  let calls = 0;
  const profiles = createPersonalProfiles({ loadContact: async () => { calls++; return { mid: second, displayName: "Wrong" }; } });
  const outgoing = { sender_id: own, participant: { id: `c${"4".repeat(32)}` } };
  assert.equal(await profiles.enrich(outgoing, own), outgoing);
+ assert.equal(await profiles.enrich(message(own), own).then(result => result.participant.id), own);
  assert.equal(await profiles.enrich(null, own), null); assert.equal(calls, 0);
  assert.deepEqual((await profiles.enrich(message(), own)).participant, { id: peer });
+});
+test("enriches the recipient of an outgoing direct chat with a relative LINE avatar", async () => {
+ const requested = [];
+ const profiles = createPersonalProfiles({ loadContact: async mid => {
+  requested.push(mid);
+  return { mid, displayName: "Official account", picturePath: "/official/avatar" };
+ } });
+ const result = await profiles.enrich({ ...message(), sender_id: own, conversation_type: "user" }, own);
+ assert.deepEqual(requested, [peer]);
+ assert.deepEqual(result.participant, { id: peer, display_name: "Official account", avatar_url: "https://profile.line-scdn.net/official/avatar" });
 });
 test("Personal groups keep both senders' metadata in one shared batch", () => {
  const source = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");

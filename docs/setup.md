@@ -54,6 +54,12 @@ account: Shopee uses the Shop ID, LINE uses its Basic ID (normalized with `@`).
 Shopee sync uses only the currently signed-in shop; LINE can sync multiple
 accessible configured accounts.
 
+For LINE Personal, `allow_unsealed_group_ids` is an optional list on the
+account configuration. For a listed group, the Bridge can send over HTTPS
+without LINE Letter Sealing when LINE explicitly requests it during group
+member-key lookup. Other encryption errors stop the send. Include only groups
+whose owners have approved unsealed sends.
+
 | Field | Meaning |
 | --- | --- |
 | `events_url` | HTTPS batch receiver; its path is server-defined. |

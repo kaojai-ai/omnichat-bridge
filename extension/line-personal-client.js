@@ -41,8 +41,8 @@ function connectPort() {
 function changed() { try { port.postMessage({ kind: "provider_state_changed" }); } catch {} }
 async function configured(value = session) {
   const stored = await readStorage([STORAGE.config, STORAGE.consent]);
-  if (!value?.base.profile?.mid || !hasLocalConsent(stored[STORAGE.consent])) return false;
-  return stored[STORAGE.config]?.accounts?.some((account) => account.provider === "line_personal" && account.provider_account_id === value.base.profile.mid) === true;
+  if (!value?.base.profile?.mid || !hasLocalConsent(stored[STORAGE.consent])) return undefined;
+  return stored[STORAGE.config]?.accounts?.find((account) => account.provider === "line_personal" && account.provider_account_id === value.base.profile.mid);
 }
 function status() {
   const verified = Boolean(session?.ready && session.base.profile?.mid && active(session));
@@ -222,7 +222,9 @@ async function handle(message) {
   if (message?.type === "detect_account_v3") return account();
   if (message?.type === "cancel_sync_v3") { session?.historyController?.abort(); return { ok: true }; }
   const value = session;
-  if (!active(value) || !value.ready || message?.provider_account_id !== value.base.profile.mid || !await configured(value)) return { ok: false, error: "LINE account is not verified for this configuration.", dispatch_started: false };
+  if (!active(value) || !value.ready || message?.provider_account_id !== value.base.profile.mid) return { ok: false, error: "LINE account is not verified for this configuration.", dispatch_started: false };
+  const config = await configured(value);
+  if (!config) return { ok: false, error: "LINE account is not verified for this configuration.", dispatch_started: false };
   if (message.type === "sync_now_v3") {
     if (value.historyController) return { ok: false, error: "LINE history sync is already running." };
     const controller = new AbortController();
@@ -240,7 +242,10 @@ async function handle(message) {
   const signal = AbortSignal.any([value.controller.signal, AbortSignal.timeout(Math.max(1, message.deadline_at_ms - Date.now()))]);
   const task = (async () => {
     const command = personalCommandClient(value.base, signal);
-    const result = await sendPersonalText(command, { to: message.conversation_id, text: message.text, signal, receipt: true });
+    const result = await sendPersonalText(command, {
+      to: message.conversation_id, text: message.text, signal, receipt: true,
+      allowUnsealedGroup: config.allow_unsealed_group_ids?.includes(message.conversation_id) === true,
+    });
     if (result.provider_message_id && message.client_message_id) {
       receipts.set(result.provider_message_id, message.client_message_id);
       if (receipts.size > 1_000) receipts.delete(receipts.keys().next().value);
@@ -248,7 +253,18 @@ async function handle(message) {
     return {
       ok: result.status === "accepted", ...(result.provider_message_id ? { provider_message_id: result.provider_message_id } : {}),
       dispatch_started: result.status !== "not_dispatched", uncertain: result.status === "uncertain", retryable: false,
-      execution_stage: result.stage, ...(result.status !== "accepted" ? { error: result.code, error_code: result.code } : {}),
+      execution_stage: result.stage,
+      ...(result.status !== "accepted" ? {
+        error: result.code,
+        error_code: result.code,
+        diagnostics: {
+          diagnostic_version: 1,
+          provider: "line_personal",
+          operation: "send",
+          stage: result.diagnostic_stage ?? result.stage,
+          ...(result.provider_code ? { native_error_code: result.provider_code } : {}),
+        },
+      } : {}),
     };
   })();
   value.replyInFlight = task;
@@ -306,7 +322,7 @@ async function start(value) {
     ui.authorization.hidden = true; ui.pin.textContent = "";
     ui.account.hidden = false; ui.name.textContent = profile.displayName || "LINE Personal"; ui.id.textContent = profile.mid;
     stage = "configuration";
-    const isConfigured = await configured(value);
+    const isConfigured = Boolean(await configured(value));
     report(isConfigured ? "Connected. Incoming messages and replies use your configured server." : "Connected locally. Copy this account ID into your LINE Personal configuration to enable forwarding.", false, isConfigured);
     stage = "account registration";
     await account(); changed();
