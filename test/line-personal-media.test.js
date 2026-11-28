@@ -135,3 +135,28 @@ test("sealed attachments never try the plaintext download references", async () 
   } } };
   assert.equal(await (await downloadPersonalMedia(client, raw, "image", "42")).text(), "decrypted image");
 });
+
+test("OA image CDN references use only the configured origin and never send LINE credentials", async () => {
+  const origin = "https://msg-storage.example.test";
+  const calls = [];
+  const client = {
+    authToken: "fixture-line-token",
+    fetch: createBrowserFetch(signal, {
+      imageServerUrl: origin, maxImageBytes: 8,
+      fetch: async (request, options) => {
+        calls.push(request.url);
+        assert.equal(request.credentials, "omit");
+        assert.equal(options.redirect, "error");
+        assert.equal(request.headers.has("x-line-access"), false);
+        return new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+      },
+    }),
+  };
+  const raw = { id: "42", contentMetadata: {
+    DOWNLOAD_URL: "https://untrusted.example/photo.png",
+    PREVIEW_URL: origin + "/messaging/photo.png",
+  } };
+  assert.deepEqual(await uploadPersonalMedia(client, raw, "image", { ...config, image_server_url: origin }, signal),
+    { media_url: raw.contentMetadata.PREVIEW_URL });
+  assert.deepEqual(calls, [raw.contentMetadata.PREVIEW_URL]);
+});

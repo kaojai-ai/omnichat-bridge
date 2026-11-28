@@ -79,13 +79,15 @@ async function queue(value, raw, captureMethod, captureSignal = value.controller
       signal.throwIfAborted();
       if (!active(value) || !current || current.tenant_id !== config.tenant_id ||
         current.api_url !== config.api_url || current.events_url !== config.events_url ||
-        current.hmac_secret !== config.hmac_secret) throw new Error("LINE_PERSONAL_MEDIA_SCOPE_CHANGED");
+        current.image_server_url !== config.image_server_url || current.hmac_secret !== config.hmac_secret) throw new Error("LINE_PERSONAL_MEDIA_SCOPE_CHANGED");
     };
     let httpStatus;
     try {
       await assertUploadScope();
       const client = personalCommandClient(value.base, signal, {
         maxObsBytes: OMNICHAT_MEDIA_LIMITS[kind] + 65_536,
+        imageServerUrl: config.image_server_url,
+        maxImageBytes: OMNICHAT_MEDIA_LIMITS.image,
       });
       const storedMedia = await uploadPersonalMedia(client, media, kind, config, signal, assertUploadScope);
       if (storedMedia) return storedMedia;
