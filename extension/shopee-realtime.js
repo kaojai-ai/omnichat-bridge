@@ -141,6 +141,7 @@
     pollingConnected: false,
     pollingConnectedAt: null,
     lastProviderCheckAt: null,
+    lastSuccessfulSellerCentrePollAt: null,
     sellerCentrePollOutcome: null,
     sellerCentreCaptureOutcome: null,
     pollingRefreshInFlight: false,
@@ -167,6 +168,7 @@
     state.pollingConnected = false;
     state.pollingConnectedAt = null;
     state.lastProviderCheckAt = null;
+    state.lastSuccessfulSellerCentrePollAt = null;
     state.sellerCentrePollOutcome = null;
     state.sellerCentreCaptureOutcome = null;
     state.pollingRefreshInFlight = false;
@@ -208,6 +210,7 @@
     state.pollingConnected = false;
     state.pollingConnectedAt = null;
     state.lastProviderCheckAt = null;
+    state.lastSuccessfulSellerCentrePollAt = null;
     state.sellerCentrePollOutcome = null;
     state.sellerCentreCaptureOutcome = null;
     state.pollingRefreshInFlight = false;
@@ -284,6 +287,8 @@
         : Boolean(state.socket?.connected ?? state.socket),
       ...(isSellerCentreSurface() && state.pollingConnected ? { connected_at: state.pollingConnectedAt ?? new Date().toISOString() } : {}),
       last_provider_check_at: state.lastProviderCheckAt,
+      ...(isSellerCentreSurface() && state.currentAccountId && state.lastSuccessfulSellerCentrePollAt
+        ? { last_successful_poll_at_by_account: { [state.currentAccountId]: state.lastSuccessfulSellerCentrePollAt } } : {}),
       provider_polling_active: Boolean(activeSellerCentrePoll),
       provider_polling_account_ids: activeSellerCentrePoll ? [activeSellerCentrePoll.accountId] : [],
       provider_polling_request_id: activeSellerCentrePoll?.requestId ?? null,
@@ -906,6 +911,7 @@
   const resetSellerCentreCapture = () => {
     state.sellerCentreCaptureEpoch += 1;
     state.pendingSellerCentreMessages.clear();
+    state.lastSuccessfulSellerCentrePollAt = null;
     state.sellerCentreCaptureFailed = false;
     state.sellerCentreCaptureOutcome = null;
   };
@@ -1051,6 +1057,7 @@
         } catch (error) {
           if (isBridgeActive() && epoch === state.sellerCentreCaptureEpoch) {
             state.sellerCentreCaptureFailed = true;
+            if (error?.http_status === 403) state.lastSuccessfulSellerCentrePollAt = null;
             if (state.sellerCentreCaptureOutcome !== "failed") state.sellerCentreCaptureOutcome = sellerCentreFailureOutcome(error);
           }
           logAsyncError("seller_centre_message_poll", error, { conversation_id: conversationId });
@@ -1087,7 +1094,13 @@
       await captureSellerCentreConversationList(body);
       if (!isBridgeActive() || epoch !== state.sellerCentreCaptureEpoch) return;
       state.lastProviderCheckAt = new Date().toISOString();
+      if (!state.sellerCentreCaptureFailed && !state.pendingSellerCentreMessages.size) {
+        state.lastSuccessfulSellerCentrePollAt = state.lastProviderCheckAt;
+      }
     } catch (error) {
+      if (error?.http_status === 403 && isBridgeActive() && epoch === state.sellerCentreCaptureEpoch) {
+        state.lastSuccessfulSellerCentrePollAt = null;
+      }
       if (error?.reason_code === "polling_owned_elsewhere") return false;
       throw error;
     } finally {
@@ -2416,6 +2429,7 @@
         captureAccount(response, null, requestSessionEpoch);
       } else if (isSellerCentreSurface() && path === surfaceProfile().syncPath && request.method === "POST") {
         state.pollingConnected = response.ok;
+        if (response.status === 403) state.lastSuccessfulSellerCentrePollAt = null;
         if (!response.ok) state.sellerCentrePollOutcome = response.status >= 500 ? "unknown" : "failed";
         if (state.pollingConnected) {
           state.pollingConnectedAt ??= new Date().toISOString();
@@ -2606,7 +2620,7 @@
   };
   window.__omnichatRealtimeBridgeControl = {
     source: SOURCE,
-    compatibility_version: 6,
+    compatibility_version: 7,
     combined_metadata_sync: true,
     fresh_provider_status: true,
     bounded_message_ids: true,

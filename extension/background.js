@@ -129,9 +129,9 @@ const BRIDGE_PROTOCOL_VERSION = 14;
 // Fence replies from pre-upgrade scripts that remain in open pages.
 const BRIDGE_SOURCE = "omnichat-realtime-bridge-v4";
 // Bump only when the LINE page bridge interface becomes incompatible.
-const LINE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 9;
+const LINE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 10;
 // Bump when an open Shopee page must replace its main-world bridge.
-const SHOPEE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 6;
+const SHOPEE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 7;
 const MAX_BATCH_MESSAGES = 500;
 const MAX_BATCH_CONVERSATIONS = 50;
 const MAX_MESSAGES_PER_CONVERSATION = 100;
@@ -480,24 +480,27 @@ function providerStatusEvidence(status) {
     ? status : null;
 }
 
-function providerReceiveReadiness(context, status) {
-  // LINE page evidence uses the browser account ID; canonical IDs belong to
-  // the target server and may differ (for example, a numeric channel ID).
+function providerReceiveReadiness(context, status, { denied, mismatch } = {}) {
   const provider = context.adapter.id;
-  const checkedAt = Date.parse(provider === "line_oa"
-    ? status?.last_successful_poll_at_by_account?.[context.account.provider_account_id] ?? ""
-    : status?.last_provider_check_at ?? "");
-  const receiveFresh = Number.isFinite(checkedAt) && Date.now() - checkedAt <= PROVIDER_HEALTH_STALE_MS;
-  const denied = status?.access_denied_account_ids?.includes(context.account.provider_account_id) === true;
-  const receiveReady = !denied && receiveFresh && status?.realtime_connected === true
-    && (provider !== "shopee" || status?.capabilities?.message_recovery === true);
-  const receiveReasonCode = denied ? "provider_access_denied" : !status ? "provider_status_unknown"
-    : !receiveFresh ? provider === "line_oa" ? "inbound_poll_unverified" : "provider_status_stale"
-      : status.realtime_connected !== true ? "provider_realtime_disconnected"
-      : provider === "shopee" && status?.capabilities?.message_recovery !== true
-        ? "message_recovery_unavailable" : "healthy";
-
-  return { receive_ready: receiveReady, receive_reason_code: receiveReasonCode };
+  const accountId = context.account.provider_account_id;
+  const sellerCentre = provider === "shopee" && status?.surface === "seller-centre";
+  const usesPolling = provider === "line_oa" || provider === "line_personal" || sellerCentre;
+  // LINE Personal's sync request can stay in flight for up to 195 seconds.
+  const maxAge = provider === "line_personal" ? 195_000 : PROVIDER_HEALTH_STALE_MS;
+  const checkedAt = Date.parse((usesPolling ? status?.last_successful_poll_at_by_account?.[accountId]
+    : status?.last_provider_check_at) ?? "");
+  const age = Date.now() - checkedAt;
+  const accessDenied = denied || status?.access_denied_account_ids?.includes(accountId)
+    || (provider === "line_oa" && status?.provider_check_outcome === "failed");
+  const reason = accessDenied ? "provider_access_denied"
+    : mismatch ? "provider_account_unverified"
+      : !status ? "provider_status_unknown"
+        : sellerCentre && status.chat_open === false ? "provider_realtime_disconnected"
+          : !(age >= 0 && age < maxAge) ? provider === "line_oa" ? "inbound_poll_unverified" : "provider_status_stale"
+            : !usesPolling && status.realtime_connected !== true ? "provider_realtime_disconnected"
+              : provider === "shopee" && status.capabilities?.message_recovery !== true
+                ? "message_recovery_unavailable" : "healthy";
+  return { receive_ready: reason === "healthy", receive_reason_code: reason };
 }
 
 async function providerReadiness(context, { tabs, statuses, epoch, tabContexts, observation = ++providerObservationSequence } = {}) {
@@ -573,9 +576,10 @@ async function providerReadiness(context, { tabs, statuses, epoch, tabContexts, 
     reason_code: policy.reason_code,
   };
   const active = policy.eligible;
+  const receiveReadiness = providerReceiveReadiness(context,
+    reportedStatuses[index] ?? policy.evidence?.status, { denied, mismatch });
   await updateLiveState(context, {
-    ...providerReceiveReadiness(context, policy.evidence?.status ?? status),
-    ...(denied ? { receive_ready: false, receive_reason_code: "provider_access_denied" } : {}),
+    ...receiveReadiness,
     send_ready: Boolean(policy.eligible && !policy.unknown),
     sync_ready: Boolean(!policy.unknown && (adapter.id !== "shopee" ? policy.eligible : status?.capabilities?.message_recovery === true)),
     eligibility_reason_code: policy.reason_code,
@@ -589,7 +593,7 @@ async function providerReadiness(context, { tabs, statuses, epoch, tabContexts, 
   });
   if (observedEpoch !== providerSessionEpoch(adapter.id)
     || observedTabs.some((tab, index) => observedTabContexts[index] !== providerTabContext(tab, adapter.id))) return sessionEligibility.state(context.key);
-  return { ...policy, observed_status: status, observed_tab: tab };
+  return { ...policy, observed_status: status, observed_tab: tab, receiveReadiness };
 }
 
 async function lineSessionContexts(contexts, { refresh = false, forRecovery = true } = {}) {
@@ -2817,7 +2821,9 @@ async function connectionStatusSnapshot(context) {
   const samePolicy = current?.generation === policy?.generation && current?.context === policy?.context;
   const ready = samePolicy && current?.eligible === true;
   const sendReady = ready && !current?.unknown;
-  const receive = providerReceiveReadiness(context, providerStatus);
+  const receive = samePolicy
+    ? policy?.receiveReadiness ?? providerReceiveReadiness(context, current?.evidence?.status)
+    : providerReceiveReadiness(context, null);
 
   return {
     type: "connection_status",
