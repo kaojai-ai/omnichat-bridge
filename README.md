@@ -18,6 +18,10 @@ It works like a **co-pilot** and requires a **human-in-the-loop**; it is not a h
 >   warnings, restrictions, suspension, or loss of access.
 > - You are responsible for evaluating the terms, privacy rules, and risk that apply to your use.
 
+## Demo video
+
+[Watch how to set up Omnichat Bridge on YouTube](https://www.youtube.com/watch?v=1jhDywbflmg)
+
 ## Why we built it
 
 Shopee told us that applications for Customer Service Apps from individual
@@ -141,10 +145,6 @@ Existing On/Off preferences become INFO/Off. Local diagnostics remain available;
 **Submit logs** still sends a one-time batch. Forwarding is best effort and uses
 the existing bounded upload budget and local retention limits. The backend must
 support the signed `forward_level` field for selected DEBUG logs to reach Grafana.
-
-## Demo video
-
-[![Watch the video](https://img.youtube.com/vi/1jhDywbflmg/hqdefault.jpg)](https://youtu.be/1jhDywbflmg)
 
 ## A simple analogy
 
