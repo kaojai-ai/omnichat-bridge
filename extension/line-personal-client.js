@@ -57,6 +57,8 @@ function status() {
     realtime_connected: fresh, provider_check_outcome: verified ? "verified" : "unknown",
     send_verified_at: fresh ? new Date().toISOString() : null,
     last_provider_check_at: fresh ? new Date().toISOString() : null,
+    last_successful_poll_at_by_account: active(session) && session.lastSuccessfulSyncAt
+      ? { [session.base.profile.mid]: new Date(session.lastSuccessfulSyncAt).toISOString() } : {},
     capabilities: { account_detection: true, message_recovery: true, send_text: true, send_image: true },
   };
 }
@@ -201,7 +203,7 @@ async function poll(value) {
       if (!active(value)) return;
       Object.assign(revisions, next); // Advance only after queue acceptance and durable cursor storage.
       value.ready = true;
-      value.lastSuccess = Date.now();
+      value.lastSuccessfulSyncAt = value.lastSuccess = Date.now();
       retryDelay = 2_000;
       changed();
       report("Connected. Incoming messages and replies use your configured server.", false, true);
@@ -209,8 +211,10 @@ async function poll(value) {
     } catch (error) {
       if (!active(value)) return;
       value.ready = false;
+      const loginRequired = requiresNewLogin(error);
+      if (loginRequired) value.lastSuccessfulSyncAt = null;
       changed();
-      if (requiresNewLogin(error)) {
+      if (loginRequired) {
         // The setup tab can authorize a different account on the next QR scan.
         if (scope === "setup") await value.storage.clear();
         else await value.storage.delete("authToken");
@@ -409,7 +413,7 @@ ui.connect.addEventListener("click", async () => {
     report("Could not request LINE access. Click Connect to try again.", true); return;
   }
   ui.connect.disabled = true; ui.connect.hidden = true; ui.disconnect.hidden = false;
-  const value = { controller: new AbortController(), ready: false, lastSuccess: 0, startedAt: Date.now() };
+  const value = { controller: new AbortController(), ready: false, lastSuccess: 0, lastSuccessfulSyncAt: null, startedAt: Date.now() };
   session = value; report("Approve the connection in LINE on your phone.");
   void navigator.locks.request(`omnichat-line-personal:${scope}`, { ifAvailable: true }, async (lock) => {
     if (!lock) { session = null; ui.connect.hidden = false; ui.connect.disabled = false; report("This account already has a connection tab open.", true); return; }

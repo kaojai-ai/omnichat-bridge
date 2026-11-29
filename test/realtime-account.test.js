@@ -1431,13 +1431,18 @@ for (const status of [503, 403]) {
     const bridge = await pollingRetryBridge();
     try {
       await bridge.runIntervals();
-      assert.equal(bridge.checkStatus("before-failure").provider_check_outcome, "passed");
+      const before = bridge.checkStatus("before-failure");
+      assert.equal(before.provider_check_outcome, "passed");
+      const lastSuccess = before.last_successful_poll_at_by_account?.["100000001"];
+      assert.ok(lastSuccess);
       bridge.setResponse(retryListPath, () => new Response("{}", { status }));
       await bridge.runIntervals();
       const failed = bridge.checkStatus("after-failure");
       assert.equal(failed.provider_check_outcome, status === 503 ? "unknown" : "failed");
       assert.equal(failed.realtime_connected, false);
       assert.equal(failed.current_provider_account_id, "100000001");
+      assert.equal(failed.last_successful_poll_at_by_account?.["100000001"],
+        status === 403 ? undefined : lastSuccess);
       bridge.setResponse(retryListPath, [retryConversation("m1")]);
       await bridge.runIntervals();
       assert.equal(bridge.checkStatus("after-recovery").provider_check_outcome, "passed");

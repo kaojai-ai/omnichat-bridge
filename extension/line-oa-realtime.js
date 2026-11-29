@@ -2,12 +2,13 @@
   const SOURCE = "omnichat-realtime-bridge-v4";
   const BRIDGE_VERSION = "line-oa-poll-13";
   // Script revisions remain compatible unless the page bridge interface breaks.
-  const COMPATIBILITY_VERSION = 9;
+  const COMPATIBILITY_VERSION = 10;
   const CHAT_PAGE_LIMIT = 25;
   const PAGE_LIMIT = 100;
   const INITIAL_SYNC_MAX_CONVERSATIONS = 10;
   const INITIAL_SYNC_MAX_MESSAGES_PER_CONVERSATION = 25;
   const INITIAL_SYNC_LOOKBACK_MS = 24 * 60 * 60 * 1_000;
+  const POLL_INTERVAL_MS = 10_000;
   const REQUEST_TIMEOUT_MS = 20_000;
   const ACK_TIMEOUT_MS = 20_000;
   const SEND_CONFIRM_TIMEOUT_MS = 10_000;
@@ -182,6 +183,7 @@
       metadataSessionEpoch += 1;
       providerCheckOutcome = "failed";
       accessibleAccounts = [];
+      lastSuccessfulPollAtByAccount.clear();
       accountAccessVerified = false;
     } else if (providerCheckOutcome !== "failed" && !(retainVerifiedAccess && accountAccessVerified)) {
       providerCheckOutcome = "unknown";
@@ -231,6 +233,9 @@
         providerCheckOutcome = "passed";
         accountMetadataEpoch = metadataSessionEpoch;
         const ids = new Set(accounts.map((account) => account.provider_account_id));
+        for (const id of lastSuccessfulPollAtByAccount.keys()) {
+          if (!ids.has(id)) lastSuccessfulPollAtByAccount.delete(id);
+        }
         for (const id of pollingAccounts.keys()) {
           if (!ids.has(id)) cancelPolling("This LINE OA is not accessible to the signed-in user.", { providerAccountId: id });
         }
@@ -994,7 +999,7 @@
       const next = requests.shift();
       queuedSyncs.push(...requests);
       if (next) startPoll(next);
-    }, 15_000);
+    }, POLL_INTERVAL_MS);
     postProviderStatus();
   }
 

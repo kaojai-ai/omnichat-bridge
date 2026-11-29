@@ -83,6 +83,41 @@ test("LINE receive health follows the polling owner when a different tab can sen
   assert.equal(snapshot.receive_ready, true);
 });
 
+for (const provider of ["line_oa", "shopee"]) {
+  test(`${provider}: a missed polling check keeps receive ready only until the last success ages out`, async () => {
+    const h = fixture(provider);
+    const status = {
+      ...h.healthy,
+      ...(provider === "shopee" ? { surface: "seller-centre", chat_open: true } : {}),
+      realtime_connected: false,
+      last_successful_poll_at_by_account: { shop: new Date(100_000).toISOString() },
+    };
+    h.result = status;
+    h.now = 159_999;
+    assert.equal((await h.snapshot()).receive_ready, true);
+    h.result = { ...status, ...(provider === "line_oa"
+      ? { access_denied_account_ids: ["shop"] } : { current_provider_account_id: "different-shop" }) };
+    assert.equal((await h.snapshot()).receive_ready, false);
+    h.result = status;
+    h.now = 160_000;
+    const expired = await h.snapshot();
+    assert.equal(expired.receive_ready, false);
+    assert.equal(expired.send_ready, true);
+  });
+}
+
+test("LINE Personal uses the last completed sync and keeps its long-poll freshness window", () => {
+  const h = fixture();
+  const context = { ...h.context, adapter: { id: "line_personal" } };
+  const receive = (status) => h.scope.providerReceiveReadiness(context, status).receive_ready;
+  const evidence = { last_successful_poll_at_by_account: { shop: new Date(100_000).toISOString() } };
+  assert.equal(receive({ realtime_connected: true, last_provider_check_at: new Date(100_000).toISOString() }), false);
+  h.now = 294_999;
+  assert.equal(receive({ ...evidence, realtime_connected: false }), true);
+  h.now = 295_000;
+  assert.equal(receive(evidence), false);
+});
+
 for (const provider of ["shopee", "line_oa"]) {
   test(`${provider}: missing response has fixed 30s grace, restores same generation, and warns only at60s`, async () => {
     const h = fixture(provider);
