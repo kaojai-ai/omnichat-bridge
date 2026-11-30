@@ -925,7 +925,10 @@
   async function loadRecoveryCheckpoint(requestId, accountId) {
     const acknowledged = waitForAcknowledgement(requestId);
     post({ type: "recovery_checkpoint", request_id: requestId, provider_account_id: accountId });
-    const reply = await acknowledged;
+    const reply = await acknowledged.catch(error => {
+      error.diagnostics = { ...error.diagnostics, stage: "checkpoint_load" };
+      throw error;
+    });
     if (reply?.reason_code === "polling_owned_elsewhere") {
       throw Object.assign(new Error("Polling continues in another verified tab."), { reason_code: reply.reason_code });
     }

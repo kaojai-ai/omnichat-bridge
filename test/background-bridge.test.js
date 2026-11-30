@@ -484,16 +484,19 @@ for (const provider of ["line_oa", "shopee"]) {
     const end = source.indexOf('  if (message?.type === "discard_pending")', start);
     let selections = 0;
     let reads = 0;
+    let mutationQueueReads = 0;
+    let ownerTabId = 1;
     const read = vm.runInNewContext(`(message => new Promise(resolve => {
       const respond = resolve;
       ${source.slice(start, end)}
     }))`, {
       _sender: { tab: { id: 2 } },
-      exclusive: action => action(),
+      exclusive: action => { mutationQueueReads++; return action(); },
+      PROVIDER_STATUS_RESPONSE_TIMEOUT_MS: Infinity,
       getAccountScanState: async () => { reads++; return { state: {} }; },
       STORAGE: {}, readStorage: async () => ({}), readAccountState: (_state, _key, fallback) => fallback, historySyncSettings: () => null,
       accountContextFor: () => ({ key: "account" }), hasLocalConsent: () => true,
-      pollingOwner: { select: async () => { selections++; return { tab: { id: 1 } }; } },
+      pollingOwner: { select: async () => { selections++; return { tab: { id: ownerTabId } }; } },
     });
     const manual = await read({ type: "get_sync_state", provider, provider_account_id: "account", request_id: "manual-uuid:checkpoint" });
     assert.equal(manual.ok, true);
@@ -503,6 +506,13 @@ for (const provider of ["line_oa", "shopee"]) {
     assert.equal(poll.polling_allowed, false);
     assert.equal(reads, 1);
     assert.equal(selections, 1);
+
+    ownerTabId = 2;
+    const retry = await read({ type: "get_sync_state", provider, provider_account_id: "account", request_id: "poll:retry:checkpoint" });
+    assert.equal(retry.ok, true);
+    assert.equal(reads, 2);
+    assert.equal(selections, 2);
+    assert.equal(mutationQueueReads, 1, "only manual sync waits on the general mutation queue");
   });
 }
 
