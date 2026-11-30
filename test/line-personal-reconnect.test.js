@@ -28,8 +28,8 @@ test("automatic LINE sync backs off, resets after success, and stops on rejected
     },
     base: { talk: { sync: async () => {
       attempts++;
-      if (attempts === 7) return {};
-      if (attempts === 9) throw { data: { code: "NOT_AUTHORIZED_DEVICE" } };
+      if (attempts === 3) return {};
+      if (attempts === 5) throw { data: { code: "NOT_AUTHORIZED_DEVICE" } };
       throw new Error("temporary failure");
     } } },
   };
@@ -39,7 +39,7 @@ test("automatic LINE sync backs off, resets after success, and stops on rejected
     receipts: new Map(),
     active: () => !controller.signal.aborted,
     configured: async () => true,
-    changed() {},
+    changed() {}, chrome: { runtime: { sendMessage: async () => {} } },
     requestLinePersonalAccess: () => { permissionRequests++; return Promise.resolve(true); },
     report: (...args) => statuses.push(args),
     setInterval: () => 0,
@@ -53,7 +53,7 @@ test("automatic LINE sync backs off, resets after success, and stops on rejected
   });
   vm.runInContext(recovery, context);
   await context.poll(value);
-  assert.deepEqual(delays, [2000, 4000, 8000, 16000, 30000, 30000, 250, 2000]);
+  assert.deepEqual(delays, [2000, 4000, 250, 2000]);
   assert.equal(persisted, 1);
   assert.equal(permissionRequests, 0, "automatic retries do not request access");
   assert.equal(value.ready, false);
@@ -64,47 +64,62 @@ test("automatic LINE sync backs off, resets after success, and stops on rejected
   assert.ok(statuses.some(([, , ready]) => ready));
 });
 
-test("manual reconnect leaves the failed poll and starts a fresh client under the same connection lock", async () => {
-  const reconnect = Object.assign(new EventTarget(), { hidden: true });
-  const previous = {
-    controller: new AbortController(),
-    storage: { get: async () => undefined },
-    base: { talk: { sync: async () => { throw new Error("temporary failure"); } } },
-    forwardStartedAt: 42,
-    bootstrapRequested: true,
-  };
-  const attempts = [];
-  let permissionRequests = 0;
-  const context = vm.createContext({
-    session: previous, closed: false, AbortController,
-    ui: { reconnect, countdown: {}, connect: {}, disconnect: {} },
-    active: (value) => context.session === value && !value.controller.signal.aborted,
-    configured: async () => true,
-    changed() {}, report() {},
-    setInterval: () => 0, clearInterval() {},
-    setTimeout: () => 0, clearTimeout() {},
-    requestLinePersonalAccess: async () => { permissionRequests++; return true; },
-    start: async (value) => {
-      attempts.push(value);
-      if (value !== previous) return;
-      try { return await context.poll(value); }
-      finally { value.controller.abort(); }
-    },
+for (const manual of [false, true]) {
+  test(`${manual ? "manual" : "automatic"} reconnect starts a fresh client under the same connection lock`, async () => {
+    const reconnect = Object.assign(new EventTarget(), { hidden: true });
+    const previous = {
+      controller: new AbortController(),
+      storage: { get: async () => undefined },
+      base: { talk: { sync: async () => { throw new Error("temporary failure"); } } },
+      forwardStartedAt: 42,
+      bootstrapRequested: true,
+    };
+    const attempts = [];
+    const delays = [];
+    const diagnostics = [];
+    let permissionRequests = 0;
+    const context = vm.createContext({
+      session: previous, closed: false, AbortController,
+      ui: { reconnect, countdown: {}, connect: {}, disconnect: {} },
+      active: (value) => context.session === value && !value.controller.signal.aborted,
+      configured: async () => true,
+      changed() {}, report() {},
+      chrome: { runtime: { sendMessage: async (message) => diagnostics.push(message.details.stage) } },
+      setInterval: () => 0, clearInterval() {},
+      setTimeout: (finish, delay) => {
+        delays.push(delay);
+        if (!manual) setImmediate(finish);
+        return 0;
+      }, clearTimeout() {},
+      requestLinePersonalAccess: async () => { permissionRequests++; return true; },
+      start: async (value) => {
+        attempts.push(value);
+        if (value !== previous) return;
+        try { return await context.poll(value); }
+        finally { value.controller.abort(); }
+      },
+    });
+    vm.runInContext(recovery, context);
+    vm.runInContext(source.slice(source.indexOf("async function runConnection("), source.indexOf("async function disconnect(")), context);
+    const stopped = context.runConnection(previous);
+    if (manual) {
+      await new Promise(setImmediate);
+      assert.equal(reconnect.hidden, false);
+      reconnect.dispatchEvent(new Event("click"));
+      assert.equal(permissionRequests, 1, "manual reconnect requests access directly from the click");
+    }
+    await stopped;
+    assert.equal(attempts.length, 2);
+    assert.equal(permissionRequests, Number(manual));
+    assert.deepEqual(delays, manual ? [2000] : [2000, 4000, 8000]);
+    assert.deepEqual(diagnostics, manual ? ["provider_poll"] : ["provider_poll", "provider_poll"]);
+    assert.equal(attempts[1].retryDelay, manual ? 4000 : 16000);
+    assert.equal(previous.controller.signal.aborted, true);
+    assert.notEqual(attempts[1].controller, previous.controller);
+    assert.equal(attempts[1].storage, previous.storage);
+    assert.equal(attempts[1].forwardStartedAt, 42);
+    assert.equal(attempts[1].bootstrapRequested, true);
+    assert.equal(reconnect.hidden, true);
+    assert.equal(context.session, null);
   });
-  vm.runInContext(recovery, context);
-  vm.runInContext(source.slice(source.indexOf("async function runConnection("), source.indexOf("async function disconnect(")), context);
-  const stopped = context.runConnection(previous);
-  await new Promise(setImmediate);
-  assert.equal(reconnect.hidden, false);
-  reconnect.dispatchEvent(new Event("click"));
-  assert.equal(permissionRequests, 1, "manual reconnect requests access directly from the click");
-  await stopped;
-  assert.equal(attempts.length, 2);
-  assert.equal(previous.controller.signal.aborted, true);
-  assert.notEqual(attempts[1].controller, previous.controller);
-  assert.equal(attempts[1].storage, previous.storage);
-  assert.equal(attempts[1].forwardStartedAt, 42);
-  assert.equal(attempts[1].bootstrapRequested, true);
-  assert.equal(reconnect.hidden, true);
-  assert.equal(context.session, null);
-});
+}
