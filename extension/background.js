@@ -1312,7 +1312,9 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     })().then(
       (result) => {
         respond({ ok: true, ...result });
-        if (polling && Date.now() - startedAt >= PROVIDER_STATUS_RESPONSE_TIMEOUT_MS) logCheckpoint("slow_checkpoint");
+        if (polling && result.polling_allowed !== false && Date.now() - startedAt >= PROVIDER_STATUS_RESPONSE_TIMEOUT_MS) {
+          logCheckpoint("slow_checkpoint");
+        }
       },
       (error) => {
         respond({ ok: false, error: String(error) });
