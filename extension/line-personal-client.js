@@ -125,24 +125,25 @@ function waitForReconnect(signal, delayMs) {
   ui.countdown.hidden = false;
   ui.reconnect.hidden = false;
   return new Promise((resolve) => {
-    let timer = setTimeout(finish, delayMs);
+    let timer = setTimeout(() => finish(false), delayMs);
     const ticker = setInterval(updateCountdown, 250);
-    function finish() {
+    const abort = () => finish(false);
+    function finish(restart) {
       clearTimeout(timer);
       clearInterval(ticker);
-      signal.removeEventListener("abort", finish);
+      signal.removeEventListener("abort", abort);
       ui.reconnect.removeEventListener("click", reconnect);
       ui.countdown.hidden = true;
       ui.reconnect.hidden = true;
-      resolve();
+      resolve(restart);
     }
-    signal.addEventListener("abort", finish, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
     async function reconnect() {
       ui.reconnect.disabled = true;
       clearTimeout(timer);
       try {
         if (await requestLinePersonalAccess()) {
-          finish();
+          if (!signal.aborted) finish(true);
           return;
         }
         if (!signal.aborted) report("Allow LINE access to reconnect this account.", true);
@@ -154,7 +155,7 @@ function waitForReconnect(signal, delayMs) {
       if (signal.aborted) return;
       deadline = Date.now() + delayMs;
       updateCountdown();
-      timer = setTimeout(finish, delayMs);
+      timer = setTimeout(() => finish(false), delayMs);
     }
     ui.reconnect.addEventListener("click", reconnect);
   });
@@ -225,7 +226,7 @@ async function poll(value) {
         return;
       }
       report("LINE connection interrupted. Reconnecting…", false, false, true);
-      await waitForReconnect(value.controller.signal, retryDelay);
+      if (await waitForReconnect(value.controller.signal, retryDelay)) return true;
       retryDelay = Math.min(retryDelay * 2, 30_000);
     }
   }
@@ -375,7 +376,7 @@ async function start(value) {
     stage = "account registration";
     await account(); changed();
     stage = "sync";
-    await poll(value);
+    return await poll(value);
   } catch (error) {
     if (active(value)) {
       // QR authorization may already have produced a valid token. Keep it
@@ -385,7 +386,33 @@ async function start(value) {
     }
   } finally {
     controller.abort(); base.authToken = "";
-    if (session === value) { session = null; ui.connect.hidden = false; ui.connect.disabled = false; ui.disconnect.hidden = true; changed(); }
+  }
+}
+
+async function runConnection(value) {
+  try {
+    while (await start(value)) {
+      if (closed || session !== value) return;
+      value = session = {
+        controller: new AbortController(),
+        storage: value.storage,
+        ready: false,
+        lastSuccess: 0,
+        lastSuccessfulSyncAt: null,
+        forwardStartedAt: value.forwardStartedAt,
+        bootstrapRequested: value.bootstrapRequested,
+      };
+      report("Reconnecting to LINE…", false, false, true);
+    }
+  } finally {
+    if (session === value) {
+      value.controller.abort();
+      session = null;
+      ui.connect.hidden = false;
+      ui.connect.disabled = false;
+      ui.disconnect.hidden = true;
+      changed();
+    }
   }
 }
 
@@ -413,11 +440,11 @@ ui.connect.addEventListener("click", async () => {
     report("Could not request LINE access. Click Connect to try again.", true); return;
   }
   ui.connect.disabled = true; ui.connect.hidden = true; ui.disconnect.hidden = false;
-  const value = { controller: new AbortController(), ready: false, lastSuccess: 0, lastSuccessfulSyncAt: null, startedAt: Date.now() };
+  const value = { controller: new AbortController(), ready: false, lastSuccess: 0, lastSuccessfulSyncAt: null };
   session = value; report("Approve the connection in LINE on your phone.");
   void navigator.locks.request(`omnichat-line-personal:${scope}`, { ifAvailable: true }, async (lock) => {
     if (!lock) { session = null; ui.connect.hidden = false; ui.connect.disabled = false; report("This account already has a connection tab open.", true); return; }
-    await start(value);
+    await runConnection(value);
   }).catch(() => {
     value.controller.abort();
     if (session === value) session = null;
@@ -426,7 +453,7 @@ ui.connect.addEventListener("click", async () => {
   });
 });
 ui.disconnect.addEventListener("click", disconnect);
-ui.copy.addEventListener("click", () => { if (session?.base.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
+ui.copy.addEventListener("click", () => { if (session?.base?.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
 window.addEventListener("beforeunload", (event) => {
   if (!active(session)) return;
   event.preventDefault();
