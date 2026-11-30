@@ -1255,8 +1255,23 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     return true;
   }
   if (message?.type === "get_sync_state") {
+    const polling = String(message.request_id ?? "").startsWith("poll:") && _sender.tab;
+    let stage = "tab_verification";
+    const startedAt = Date.now();
+    let verificationMs;
+    const logCheckpoint = (reasonCode) => {
+      void recordLog("warn", "recovery", "poll_checkpoint", "Polling checkpoint was slow or failed.", {
+        provider: message.provider,
+        provider_account_id: message.provider_account_id,
+        request_id: message.request_id,
+        reason_code: reasonCode,
+        stage,
+        verification_ms: verificationMs,
+        duration_ms: Date.now() - startedAt,
+      });
+    };
     void (async () => {
-      if (String(message.request_id ?? "").startsWith("poll:") && _sender.tab) {
+      if (polling) {
         const stored = await readStorage([STORAGE.config, STORAGE.detectedAccounts, STORAGE.consent]);
         const context = accountContextFor(stored, message.provider_account_id, message.provider);
         if (!context || !hasLocalConsent(stored[STORAGE.consent])) throw new Error("Provider account is not configured.");
@@ -1265,7 +1280,9 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         const owner = await pollingOwner.select(context, _sender.tab);
         if (owner.tab.id !== _sender.tab.id) return { polling_allowed: false };
       }
-      return exclusive(async () => {
+      verificationMs = Date.now() - startedAt;
+      stage = "checkpoint_read";
+      const readCheckpoint = async () => {
         const { state } = await getAccountScanState(message.provider_account_id, message.provider);
         const watermark = Date.parse(state.watermark ?? "");
         // Limit normal catch-up without advancing durable coverage before success.
@@ -1289,10 +1306,20 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
               : {}),
           } : {}),
         };
-      });
+      };
+      // Scan state already uses the account storage queue, including legacy migration.
+      return polling ? readCheckpoint() : exclusive(readCheckpoint);
     })().then(
-      (result) => respond({ ok: true, ...result }),
-      (error) => respond({ ok: false, error: String(error) })
+      (result) => {
+        respond({ ok: true, ...result });
+        if (polling && result.polling_allowed !== false && Date.now() - startedAt >= PROVIDER_STATUS_RESPONSE_TIMEOUT_MS) {
+          logCheckpoint("slow_checkpoint");
+        }
+      },
+      (error) => {
+        respond({ ok: false, error: String(error) });
+        if (polling) logCheckpoint("checkpoint_failed");
+      }
     );
     return true;
   }

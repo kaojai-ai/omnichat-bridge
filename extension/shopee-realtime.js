@@ -925,7 +925,10 @@
   async function loadRecoveryCheckpoint(requestId, accountId) {
     const acknowledged = waitForAcknowledgement(requestId);
     post({ type: "recovery_checkpoint", request_id: requestId, provider_account_id: accountId });
-    const reply = await acknowledged;
+    const reply = await acknowledged.catch(error => {
+      error.diagnostics = { ...error.diagnostics, stage: "checkpoint_load", request_id: requestId };
+      throw error;
+    });
     if (reply?.reason_code === "polling_owned_elsewhere") {
       throw Object.assign(new Error("Polling continues in another verified tab."), { reason_code: reply.reason_code });
     }
@@ -1126,6 +1129,7 @@
           if (!isBridgeActive() || epoch !== state.sellerCentreCaptureEpoch) return;
           state.pollingConnected = false;
           state.sellerCentrePollOutcome = sellerCentreFailureOutcome(error);
+          const requestId = error?.diagnostics?.request_id ?? activeSellerCentrePoll?.requestId;
           postLog("error", "seller_centre_message_poll", "Seller Centre conversation polling failed.", {
              ...errorDetails(error),
              diagnostic_version: 1, provider: "shopee", operation: "poll",
@@ -1138,7 +1142,7 @@
              error_name: ["Error", "TypeError", "AbortError", "TimeoutError", "SyntaxError"].includes(error?.name)
                ? error.name : "Error",
              provider_account_id: state.currentAccountId ?? null,
-             ...(activeSellerCentrePoll?.requestId ? { request_id: activeSellerCentrePoll.requestId } : {}),
+             ...(requestId ? { request_id: requestId } : {}),
            });
         } finally {
           publishSurfaceStatus();
