@@ -125,24 +125,25 @@ function waitForReconnect(signal, delayMs) {
   ui.countdown.hidden = false;
   ui.reconnect.hidden = false;
   return new Promise((resolve) => {
-    let timer = setTimeout(finish, delayMs);
+    let timer = setTimeout(() => finish(false), delayMs);
     const ticker = setInterval(updateCountdown, 250);
-    function finish() {
+    const abort = () => finish(false);
+    function finish(restart) {
       clearTimeout(timer);
       clearInterval(ticker);
-      signal.removeEventListener("abort", finish);
+      signal.removeEventListener("abort", abort);
       ui.reconnect.removeEventListener("click", reconnect);
       ui.countdown.hidden = true;
       ui.reconnect.hidden = true;
-      resolve();
+      resolve(restart);
     }
-    signal.addEventListener("abort", finish, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
     async function reconnect() {
       ui.reconnect.disabled = true;
       clearTimeout(timer);
       try {
         if (await requestLinePersonalAccess()) {
-          finish();
+          if (!signal.aborted) finish(true);
           return;
         }
         if (!signal.aborted) report("Allow LINE access to reconnect this account.", true);
@@ -154,7 +155,7 @@ function waitForReconnect(signal, delayMs) {
       if (signal.aborted) return;
       deadline = Date.now() + delayMs;
       updateCountdown();
-      timer = setTimeout(finish, delayMs);
+      timer = setTimeout(() => finish(false), delayMs);
     }
     ui.reconnect.addEventListener("click", reconnect);
   });
@@ -166,11 +167,25 @@ function requiresNewLogin(error) {
     || code === "NOT_AUTHORIZED_DEVICE" || code === "AUTHENTICATION_FAILED";
 }
 
+function logConnectionFailure(stage, error) {
+  void chrome.runtime.sendMessage({
+    type: "record_log", area: "provider", level: "warn", event: "personal_connection_failure",
+    details: { provider: "line_personal", stage, http_status: error?.httpStatus },
+  }).catch(() => {});
+}
+
+async function waitAfterFailure(value) {
+  const delay = value.retryDelay ?? 2_000;
+  value.retryDelay = Math.min(delay * 2, 30_000);
+  return waitForReconnect(value.controller.signal, delay);
+}
+
 async function poll(value) {
   const saved = await value.storage.get("syncRevisions");
   const revisions = saved ?? { revision: 0, globalRev: 0, individualRev: 0 };
-  let retryDelay = 2_000;
+  let failures = 0;
   while (active(value)) {
+    let stage = "storage";
     try {
       if (!await configured(value)) {
         report("Connected locally. Copy this account ID into your LINE Personal configuration to enable forwarding.");
@@ -186,8 +201,10 @@ async function poll(value) {
             if (active(value) && value.ready) report("Connected. Recent history is unavailable; use Sync messages to retry.", true);
           });
       }
+      stage = "provider_poll";
       const response = await value.base.talk.sync({ ...revisions, limit: 100 });
       if (!active(value)) return;
+      stage = "poll_batch_persist";
       const next = { ...revisions };
       if (response.fullSyncResponse?.nextRevision != null) next.revision = response.fullSyncResponse.nextRevision;
       const operations = response.operationResponse;
@@ -199,19 +216,24 @@ async function poll(value) {
           && (saved || Number(event.message.createdTime) >= value.forwardStartedAt)) await queue(value, event.message, "realtime_socket");
         if (event.revision != null) next.revision = event.revision;
       }
+      stage = "poll_cursor_save";
       await value.storage.set("syncRevisions", next);
       if (!active(value)) return;
       Object.assign(revisions, next); // Advance only after queue acceptance and durable cursor storage.
       value.ready = true;
       value.lastSuccessfulSyncAt = value.lastSuccess = Date.now();
-      retryDelay = 2_000;
+      value.retryDelay = 2_000;
+      failures = 0;
       changed();
       report("Connected. Incoming messages and replies use your configured server.", false, true);
       await new Promise((resolve) => setTimeout(resolve, 250));
     } catch (error) {
       if (!active(value)) return;
       value.ready = false;
-      const loginRequired = requiresNewLogin(error);
+      const loginRequired = stage === "provider_poll" && requiresNewLogin(error);
+      failures++;
+      const restart = failures >= 3;
+      if (failures === 1 || restart || loginRequired) logConnectionFailure(stage, error);
       if (loginRequired) value.lastSuccessfulSyncAt = null;
       changed();
       if (loginRequired) {
@@ -225,8 +247,7 @@ async function poll(value) {
         return;
       }
       report("LINE connection interrupted. Reconnecting…", false, false, true);
-      await waitForReconnect(value.controller.signal, retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 30_000);
+      if (await waitAfterFailure(value) || (restart && active(value))) return true;
     }
   }
 }
@@ -320,7 +341,7 @@ async function handle(message) {
 }
 
 function isTransientConnectionError(error) {
-  return error?.httpStatus === 404 || (error?.httpStatus >= 500 && error.httpStatus <= 599)
+  return [404, 408, 429].includes(error?.httpStatus) || (error?.httpStatus >= 500 && error.httpStatus <= 599)
     || error?.name === "TypeError" || error?.name === "TimeoutError";
 }
 
@@ -334,7 +355,7 @@ function connectionFailureMessage(stage, error) {
 }
 
 async function start(value) {
-  const storage = await personalSessionStorage(scope);
+  const storage = value.storage ?? await personalSessionStorage(scope);
   if (!active(value)) return;
   const controller = value.controller;
   value.storage = storage;
@@ -356,6 +377,12 @@ async function start(value) {
   let stage = "session";
   try {
     const token = await storage.get("authToken");
+    if (!active(value)) return;
+    if (!token && value.recovering) {
+      ui.connect.textContent = "Reconnect LINE";
+      report("LINE needs a new sign-in. Reconnect and scan the QR code in LINE.", true);
+      return;
+    }
     stage = token ? "saved login" : "QR login";
     if (token) await base.loginProcess.login({ authToken: token });
     else {
@@ -371,13 +398,23 @@ async function start(value) {
     ui.account.hidden = false; ui.name.textContent = profile.displayName || "LINE Personal"; ui.id.textContent = profile.mid;
     stage = "configuration";
     const isConfigured = Boolean(await configured(value));
-    report(isConfigured ? "Connected. Incoming messages and replies use your configured server." : "Connected locally. Copy this account ID into your LINE Personal configuration to enable forwarding.", false, isConfigured);
+    if (!isConfigured || !value.recovering) {
+      report(isConfigured ? "Connected. Incoming messages and replies use your configured server." : "Connected locally. Copy this account ID into your LINE Personal configuration to enable forwarding.", false, isConfigured);
+    }
     stage = "account registration";
     await account(); changed();
     stage = "sync";
-    await poll(value);
+    return await poll(value);
   } catch (error) {
     if (active(value)) {
+      if (value.recovering && stage === "saved login") {
+        logConnectionFailure("saved_login", error);
+        if (isTransientConnectionError(error)) {
+          report("LINE sign-in interrupted. Reconnecting…", false, false, true);
+          await waitAfterFailure(value);
+          return active(value);
+        }
+      }
       // QR authorization may already have produced a valid token. Keep it
       // for transport outages; explicit disconnect and invalid keys still clear.
       if (stage !== "sync" && !isTransientConnectionError(error)) await storage.clear();
@@ -385,7 +422,35 @@ async function start(value) {
     }
   } finally {
     controller.abort(); base.authToken = "";
-    if (session === value) { session = null; ui.connect.hidden = false; ui.connect.disabled = false; ui.disconnect.hidden = true; changed(); }
+  }
+}
+
+async function runConnection(value) {
+  try {
+    while (await start(value)) {
+      if (closed || session !== value) return;
+      value = session = {
+        controller: new AbortController(),
+        storage: value.storage,
+        recovering: true,
+        retryDelay: value.retryDelay,
+        ready: false,
+        lastSuccess: 0,
+        lastSuccessfulSyncAt: null,
+        forwardStartedAt: value.forwardStartedAt,
+        bootstrapRequested: value.bootstrapRequested,
+      };
+      report("Reconnecting to LINE…", false, false, true);
+    }
+  } finally {
+    if (session === value) {
+      value.controller.abort();
+      session = null;
+      ui.connect.hidden = false;
+      ui.connect.disabled = false;
+      ui.disconnect.hidden = true;
+      changed();
+    }
   }
 }
 
@@ -413,11 +478,11 @@ ui.connect.addEventListener("click", async () => {
     report("Could not request LINE access. Click Connect to try again.", true); return;
   }
   ui.connect.disabled = true; ui.connect.hidden = true; ui.disconnect.hidden = false;
-  const value = { controller: new AbortController(), ready: false, lastSuccess: 0, lastSuccessfulSyncAt: null, startedAt: Date.now() };
+  const value = { controller: new AbortController(), ready: false, lastSuccess: 0, lastSuccessfulSyncAt: null };
   session = value; report("Approve the connection in LINE on your phone.");
   void navigator.locks.request(`omnichat-line-personal:${scope}`, { ifAvailable: true }, async (lock) => {
     if (!lock) { session = null; ui.connect.hidden = false; ui.connect.disabled = false; report("This account already has a connection tab open.", true); return; }
-    await start(value);
+    await runConnection(value);
   }).catch(() => {
     value.controller.abort();
     if (session === value) session = null;
@@ -426,7 +491,7 @@ ui.connect.addEventListener("click", async () => {
   });
 });
 ui.disconnect.addEventListener("click", disconnect);
-ui.copy.addEventListener("click", () => { if (session?.base.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
+ui.copy.addEventListener("click", () => { if (session?.base?.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
 window.addEventListener("beforeunload", (event) => {
   if (!active(session)) return;
   event.preventDefault();

@@ -168,6 +168,7 @@ const INBOUND_LOG_MESSAGES = {
   "provider.async_error": "Extension async operation failed.",
   "provider.send_failed": "Provider reply failed. See routing diagnostics.",
   "provider.personal_media_unavailable": "LINE Personal attachment could not be captured.",
+  "provider.personal_connection_failure": "LINE Personal connection attempt failed.",
   "provider.uncaught_error": "Unhandled provider error.",
   "provider.recovery_not_configured": "Provider recovery could not start because setup is incomplete.",
   "provider.checkpoint_failed": "Could not load the sync checkpoint.",

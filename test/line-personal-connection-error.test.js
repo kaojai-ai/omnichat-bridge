@@ -42,3 +42,32 @@ for (const [reason, preserve] of [[{ httpStatus: 404 }, true], [{ httpStatus: 50
     assert.ok(messages.every(message => !message.includes("private-")));
   });
 }
+
+test("recovery backs off and retries a transient saved login failure with the stored token", async () => {
+  const value = { controller: new AbortController(), recovering: true, retryDelay: 16_000 };
+  const token = "saved-token";
+  const storage = { get: async () => token, clear: async () => assert.fail("Transient failure cleared the token") };
+  const diagnostics = [];
+  const context = vm.createContext({
+    session: value, scope: "setup",
+    personalSessionStorage: async () => storage, createBrowserFetch: () => {},
+    active: (candidate) => candidate === value && !candidate.controller.signal.aborted,
+    BaseClient: class {
+      on() {}
+      loginProcess = {
+        login: async ({ authToken }) => {
+          assert.equal(authToken, token);
+          throw { httpStatus: 503 };
+        },
+      };
+    },
+    createPersonalProfiles: () => ({}), report() {},
+    waitAfterFailure: async (candidate) => { assert.equal(candidate, value); candidate.retryDelay = 30_000; },
+    logConnectionFailure: (stage, error) => diagnostics.push([stage, error.httpStatus]),
+  });
+  vm.runInContext(source.slice(source.indexOf("function isTransientConnectionError("), source.indexOf("async function disconnect(")), context);
+  assert.equal(await context.start(value), true);
+  assert.equal(value.controller.signal.aborted, true);
+  assert.equal(value.retryDelay, 30_000);
+  assert.deepEqual(diagnostics, [["saved_login", 503]]);
+});
