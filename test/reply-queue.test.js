@@ -5,6 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 import { sanitizeSendDiagnostics } from "../extension/lib/logs.js";
 import { createReplyQueue } from "../extension/lib/reply-queue.js";
+import { createShopeeReplyReceipts } from "../extension/lib/shopee-reply-receipts.js";
 
 const source = await readFile(new URL("../extension/background.js", import.meta.url), "utf8");
 function deferred() {
@@ -19,6 +20,7 @@ function harness(sendViaProvider) {
   const sessionEligibility = createSessionEligibility({ setTimer: () => 1, clearTimer: () => {} });
   const background = deferred();
   const events = [];
+  let receipts;
   const sandbox = { recordLog: async () => {}, preemptAutomaticLogUpload: () => {},
     sessionEligibility, activeLiveCommandContexts: async contexts => contexts,
     sanitizeSendDiagnostics, replyQueue, liveCommandResults: new Map(), liveConnections: new Map(),
@@ -26,6 +28,9 @@ function harness(sendViaProvider) {
     providerAdapterForCommand: (command) => ({ id: command.provider, supportsSend: () => true }),
     messageProviderAccountId: (command) => command.provider_account_id,
     canonicalProviderAccountId: (context) => context.account.provider_account_id,
+    metadataScope: async (context) => context.key,
+    sendShopeeReplyOnce: createShopeeReplyReceipts({ read: async () => structuredClone(receipts),
+      write: async (value) => { receipts = structuredClone(value); } }),
     exclusive: (action) => background.promise.then(action), sendViaProvider,
     recordUnexpected: async () => {}, sendConnectionStatus: async () => {},
     installationId: async () => "installation", syncCoordinator: { drain: async () => {} },
@@ -74,7 +79,7 @@ test("same-account replies stay ordered, other shops and providers can send", as
   });
   const jobs = [h.send("first"), h.send("second"), h.send("other-shop", "other"), h.send("other-provider", "shop", "line_oa")];
   await tick();
-  assert.deepEqual(started, ["first", "other-shop", "other-provider"]);
+  assert.deepEqual([...started].sort(), ["first", "other-provider", "other-shop"]);
   first.reject(new Error("Provider rejected first reply"));
   await Promise.all(jobs);
   assert.equal(started.at(-1), "second");

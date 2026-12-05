@@ -255,6 +255,7 @@ for (const { type, budget, expected, queueMs = 0, provider = "shopee" } of [
       messageProviderAccountId: value => value.provider_account_id, canonicalProviderAccountId: () => "shop",
       replyQueue: { run: (_account, action) => { now += queueMs; return action(); } },
       sendViaProvider: async value => { sentCommand = value; return { ok: true, provider_message_id: "receipt" }; },
+      metadataScope: async () => "test-scope", sendShopeeReplyOnce: (_key, send) => send(), sanitizeSendDiagnostics,
       recordUnexpected: async () => {}, sendConnectionStatus: async () => {}, installationId: async () => "installation",
     });
     await run(JSON.stringify(command), { ...account, account: { provider, provider_account_id: "shop" } }, socket);
@@ -279,6 +280,7 @@ test("duplicate commands share one provider operation and replay its acknowledge
     providerAdapterForCommand: () => ({ id: "shopee", supportsSend: () => true }),
     messageProviderAccountId: (value) => value.provider_account_id, canonicalProviderAccountId: () => "shop",
     replyQueue: { run: (_account, action) => action() }, sendViaProvider: () => { sends++; return pending.promise; },
+    metadataScope: async () => "test-scope", sendShopeeReplyOnce: (_key, send) => send(), sanitizeSendDiagnostics,
     recordUnexpected: async () => {}, sendConnectionStatus: async () => {}, installationId: async () => "installation",
   });
   const context = { ...account, account: { provider: "shopee", provider_account_id: "shop" } };

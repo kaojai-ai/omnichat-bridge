@@ -757,6 +757,15 @@ test("captured request missing routing fields is repaired and visible in local r
 
 const commandRouting = fields => ({ routing: { version: 1, fields, observed_at: "2026-10-21T03:00:00Z" } });
 
+test("rejects a stored recipient that conflicts with the same shop's observed Shopee conversation", async () => {
+  const bridge = createBridge();
+  const { result } = await bridge.send({ ...baseCommand, command_type: "send_text", text: "Do not dispatch",
+    omnichat: commandRouting({ to_id: "999" }) });
+  assert.equal(result.error_code, "SHOPEE_ROUTING_CONFLICT");
+  assert.equal(result.dispatch_started, false);
+  assert.equal(bridge.sentUrls.length, 0);
+});
+
 for (const sellerCentre of [false, true]) {
   test(`saved command route bypasses empty cache and unavailable lookup on ${sellerCentre ? "mini-chat" : "New Webchat"}`, async () => {
     const bridge = createBridge({ sellerCentre, conversationPages: [{ conversations: [] }], listFailure: true });

@@ -229,6 +229,7 @@ function wireSender(h, send) {
     accountContextFor: (_stored, account) => account === "shop" ? h.context : null,
     ensureProviderBridge: async () => {},
     withRequestTimeout, sanitizeSendDiagnostics, replyQueue: createReplyQueue(), liveCommandResults: new Map(),
+    metadataScope: async () => "test-scope", sendShopeeReplyOnce: (_key, send) => send(),
     WebSocket: { OPEN: 1 }, scheduleKeepalive: () => {},
     recordUnexpected: async () => {}, recordLog: async () => {}, sendConnectionStatus: async () => {},
     shopeeAdapter: globalThis.OmnichatProviderAdapters.get("shopee"),

@@ -25,6 +25,7 @@
   let firstUnreadyAt = null;
   const profilesByConversation = new Map();
   const routingByConversation = new Map();
+  const reportedRouting = new Map();
   const pendingOutbound = new Map();
   const pendingApiSends = new Map();
   const pendingProviderPreparations = new Map();
@@ -545,6 +546,7 @@
 
   function handleProfilesDetected(message) {
     const discovered = [];
+    const routingObservations = [];
     for (const profile of message.profiles ?? []) {
       const conversationId = String(profile?.conversation_id ?? "").trim();
       const id = String(profile?.id ?? "").trim();
@@ -555,6 +557,13 @@
         const previous = routingByConversation.get(key);
         if (!previous || Date.parse(route.observed_at) >= Date.parse(previous.observed_at)) {
           routingByConversation.set(key, { ...route, fields: { ...previous?.fields, ...route.fields } });
+        }
+        const observationKey = JSON.stringify([key, route.observed_at, route.fields.to_id]);
+        if (providerAdapter.id === "shopee" && route.fields.to_id === id && !/^0+$/.test(id)
+          && !reportedRouting.has(observationKey)) {
+          reportedRouting.set(observationKey, true);
+          routingObservations.push({ key: observationKey, provider_account_id: profile.provider_account_id,
+            conversation_id: conversationId, routing: route });
         }
       }
       const normalizedProfile = {
@@ -583,6 +592,18 @@
       }
     }
     if (discovered.length) void sendRuntimeMessage({ type: "cache_profiles", provider: providerAdapter.id, profiles: discovered });
+    for (let index = 0; index < routingObservations.length; index += 50) {
+      const chunk = routingObservations.slice(index, index + 50);
+      void sendRuntimeMessage({ type: "persist_shopee_routing", observations: chunk.map(({ key, ...observation }) => observation) })
+        .then((result) => {
+          for (const { key, provider_account_id, conversation_id } of chunk) {
+            if (result?.provider_account_id !== provider_account_id || !result.conversation_ids?.includes(conversation_id)) {
+              reportedRouting.delete(key);
+            }
+          }
+        }, () => { for (const { key } of chunk) reportedRouting.delete(key); });
+    }
+    while (reportedRouting.size > 1_000) reportedRouting.delete(reportedRouting.keys().next().value);
   }
 
   function addConversationProfile(messages) {

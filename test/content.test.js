@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { participantForBatch } from "../extension/lib/message-batch.js";
 
 const cacheSource = await readFile(new URL("../extension/lib/message-id-cache.js", import.meta.url), "utf8");
 const source = cacheSource + "\n" + await readFile(new URL("../extension/content.js", import.meta.url), "utf8");
@@ -128,6 +129,28 @@ function contentBridge(pathname = "/new-webchat/conversations", { localConsent =
   };
 
   return {
+    attachShopeePage({ fetch, poster, socket }) {
+      Object.assign(context, { AbortController, ArrayBuffer, Blob, Headers, Request, structuredClone,
+        setInterval: () => 0, clearInterval });
+      Object.assign(window, {
+        fetch,
+        __chat_anti_fraud__: { poster },
+        __CHAT_GLOBAL__: { socket },
+        postMessage(message) {
+          runtimeMessages.push(message);
+          queueMicrotask(() => {
+            for (const listener of windowListeners.get("message") ?? []) {
+              listener({ source: window, origin: window.location.origin, data: message });
+            }
+          });
+        },
+      });
+      window.location.href = `${window.location.origin}${pathname}`;
+      return {
+        run: (pageSource) => vm.runInContext(pageSource, context),
+        fetch: (...args) => window.fetch(...args),
+      };
+    },
     invalidateRuntime({ retainChannel = false } = {}) {
       if (retainChannel) {
         context.chrome.runtime.id = undefined;
@@ -793,6 +816,148 @@ test("does not coerce malformed page execution metadata into retry permission", 
 
 const routingEnvelope = (fields, observed_at = "2026-10-21T03:00:00Z") => ({ routing: { version: 1, fields, observed_at } });
 
+test("keeps Shopee replies routable after reopening when the list returns an empty array", { timeout: 2_000 }, async (t) => {
+  const [pageSource, backgroundSource] = await Promise.all([
+    readFile(new URL("../extension/shopee-realtime.js", import.meta.url), "utf8"),
+    readFile(new URL("../extension/background.js", import.meta.url), "utf8"),
+  ]);
+  const accountId = "111";
+  const buyerId = "222";
+  const conversationId = "333";
+  const sellerUserId = "444";
+  const listUrl = "https://seller.shopee.co.th/webchat/api/v1.2/conversations";
+  const historyUrl = `${listUrl}/${conversationId}/messages`;
+  const listBody = {
+    next_timestamp_nano: "1796480412542930063", direction: "latest", biz_id: 0, on_message_received: true, _s: 12,
+  };
+  const batches = [];
+  const listRequests = [];
+  const sent = [];
+  const observations = [];
+  let savedRouting;
+
+  const batchStart = backgroundSource.indexOf("function batchFor(");
+  const batchEnd = backgroundSource.indexOf("\nfunction selectBatchMessages(", batchStart);
+  const adapter = vm.runInNewContext([
+    urlSource, adaptersSource, shopeeAdapterSource, 'OmnichatProviderAdapters.get("shopee")',
+  ].join("\n"), { URL });
+  const batchFor = vm.runInNewContext(`${backgroundSource.slice(batchStart, batchEnd)}\nbatchFor`, {
+    crypto,
+    participantForBatch,
+    chrome: { runtime: { getManifest: () => ({ version: "0.0.0" }) } },
+    messageProvider: (message) => message.provider,
+    providerAdapterForId: (provider) => provider === adapter.id ? adapter : null,
+  });
+  const persistStart = backgroundSource.indexOf("async function persistShopeeRouting(");
+  const persistEnd = backgroundSource.indexOf("\nasync function signedRequest(", persistStart);
+  const persistRouting = vm.runInNewContext(`${backgroundSource.slice(persistStart, persistEnd)}\npersistShopeeRouting`, {
+    URL, crypto, shopeeAdapter: adapter, STORAGE: {}, metadataErasing: false,
+    readStorage: async () => ({}), hasLocalConsent: () => true,
+    providerTabStatus: async () => ({ current_provider_account_id: accountId }),
+    providerAccountMatchesTab: () => true,
+    accountContextFor: (_stored, shopId) => shopId === accountId ? { config: {
+      tenant_id: "test-tenant", events_url: `https://collector.example/omnichat/events/shopee/test-tenant/${accountId}`,
+    } } : null,
+    async signedRequest(_config, shopId, payload) {
+      assert.equal(shopId, accountId);
+      observations.push(plain(payload));
+      savedRouting = payload.routes.find((route) => route.conversation_id === conversationId)?.routing;
+      return { schema: "omnichat.routing_observations_ack", version: 1, conversation_ids: [conversationId] };
+    },
+  });
+
+  async function openDocument(listResponse) {
+    const listeners = new Map();
+    const bridge = contentBridge("/new-webchat/conversations", {
+      localConsent: true,
+      realShopeeParser: true,
+      runtimeHandler(message) {
+        if (message.type === "persist_shopee_routing") {
+          return persistRouting(message.observations, { url: "https://seller.shopee.co.th/new-webchat/conversations" });
+        }
+        if (message.type === "queue_messages") {
+          // Local Collector stand-in. The request body is built by the real background batch serializer.
+          const batch = plain(batchFor(message.messages, "test-installation"));
+          batches.push(batch);
+          savedRouting = batch.conversations.find((item) => item.id === conversationId)?.omnichat?.routing ?? savedRouting;
+        }
+        return { ok: true };
+      },
+    });
+    const page = bridge.attachShopeePage({
+      async fetch(input, init) {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const { pathname } = new URL(request.url);
+        if (pathname === "/api/v2/login/") return Response.json({ shop_id: accountId });
+        if (pathname === new URL(listUrl).pathname) {
+          listRequests.push(await request.json());
+          return Response.json(listResponse);
+        }
+        assert.equal(pathname, new URL(historyUrl).pathname);
+        return Response.json({ messages: [] });
+      },
+      async poster(_url, payload) {
+        sent.push(plain(payload));
+        return Response.json({ id: "555", message_option: 0 });
+      },
+      socket: { connected: true, on: (event, callback) => listeners.set(event, callback) },
+    });
+    page.run(pageSource);
+    await new Promise((resolve) => setImmediate(resolve));
+    await page.fetch(listUrl, { method: "POST", body: JSON.stringify(listBody) });
+    await page.fetch(historyUrl);
+    await new Promise((resolve) => setImmediate(resolve));
+    return { bridge, socketMessage: listeners.get("message") };
+  }
+
+  const beforeClose = await openDocument([{ id: conversationId, shop_id: accountId, to_id: buyerId, biz_id: 0 }]);
+  const observedRouting = beforeClose.bridge.runtimeMessages.find((message) => message.type === "profiles_detected")
+    ?.profiles.find((profile) => profile.conversation_id === conversationId)?.omnichat?.routing;
+  assert.equal(observedRouting?.fields.to_id, buyerId, "Shopee's positive list response reached the page bridge before closing");
+  assert.equal(observations.length, 1, "routing was published before any message batch existed");
+  assert.equal(observations[0].schema, "omnichat.routing_observations");
+  assert.equal(savedRouting.fields.to_id, buyerId, "the existing conversation retains the route before the next message");
+  assert.equal(batches.length, 0);
+
+  const reopened = await openDocument([]);
+  const inbound = { id: "666", conversation_id: conversationId, from_id: buyerId, to_id: sellerUserId,
+    from_shop_id: "777", to_shop_id: accountId, type: "text", created_timestamp: 1796480572,
+    content: { text: "Customer after reopening" } };
+  reopened.socketMessage({ message_type: "message", message_content: { messages: [inbound] } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(batches.length, 1, "the live inbound message reaches the Collector boundary once");
+  const [conversation] = batches[0].conversations;
+  assert.equal(conversation.id, conversationId);
+  assert.equal(conversation.messages.length, 1);
+  assert.equal(conversation.messages[0].id, inbound.id);
+  assert.equal(conversation.messages[0].text, inbound.content.text);
+  assert.equal(conversation.messages[0].recipient_id, sellerUserId);
+  assert.equal(conversation.omnichat?.routing, undefined, "the cold page can deliver inbound messages without routing");
+
+  const reply = { ...command, provider_account_id: accountId, conversation_id: conversationId };
+  const result = await reopened.bridge.sendCommand({ ...reply, ...(savedRouting ? { omnichat: { routing: savedRouting } } : {}) });
+  if (!result.ok) {
+    const resolution = reopened.bridge.runtimeMessages.find((message) => message.event === "send_route_resolution");
+    const fallback = reopened.bridge.runtimeMessages.find((message) => message.event === "send_route_fallback");
+    assert.equal(conversation.omnichat?.routing, undefined);
+    assert.equal(fallback?.details.missing_fields, "to_id");
+    assert.equal(resolution?.details.cache_reason, "absent");
+    assert.equal(resolution.details.route_source, "lookup");
+    assert.equal(resolution.details.lookup_scope, "captured_filters");
+    assert.equal(resolution.details.stop_reason, "scoped_end");
+    assert.equal(resolution.details.pages, 1);
+    assert.equal(resolution.details.route_resolved, false);
+    assert.deepEqual(listRequests.at(-1), { ...listBody, next_timestamp_nano: "0" });
+    assert.equal(result.error_code, "SHOPEE_CONVERSATION_MISSING");
+    assert.equal(result.dispatch_started, false);
+    assert.equal(sent.length, 0, "the unresolved reply never reached Shopee");
+    t.diagnostic("Collector stand-in received one inbound message without routing. Reply: cache_reason=absent, route_source=lookup, stop_reason=scoped_end, dispatch_started=false.");
+  }
+  assert.equal(result.ok, true, `Expected the verified route to survive reopening: ${result.error_code ?? result.error}`);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to_id, Number(buyerId));
+});
+
 test("forwards observed routing with messages and keeps it isolated by shop", async () => {
   const bridge = contentBridge();
   for (const [shop, buyer] of [["shop-1", "123"], ["shop-2", "456"]]) {
@@ -811,6 +976,30 @@ test("forwards observed routing with messages and keeps it isolated by shop", as
   assert.equal(messages[1].omnichat.routing.fields.to_id, "456");
   assert.equal(messages[0].omnichat.routing.fields.to_shop_id, "0");
   assert.equal(messages[0].omnichat.routing.fields.cookie, undefined);
+});
+
+test("a deferred routing write leaves new inbound chats deliverable and retries a later observation", async () => {
+  let attempts = 0;
+  const bridge = contentBridge("/new-webchat/conversations", {
+    runtimeHandler(message) {
+      if (message.type === "persist_shopee_routing") {
+        attempts++;
+        return { ok: true, provider_account_id: "shop-1", conversation_ids: attempts === 1 ? [] : [echo.conversation_id] };
+      }
+      return { ok: true };
+    },
+  });
+  const profile = { conversation_id: echo.conversation_id, id: "123", provider_account_id: "shop-1",
+    omnichat: routingEnvelope({ to_id: "123" }) };
+  await bridge.providerEvent({ type: "profiles_detected", profiles: [profile] });
+  await bridge.providerEvent({ type: "realtime_event", body: { messages: [{ ...echo,
+    id: "first-customer-message", sender_id: "123", provider_account_id: "shop-1" }] } });
+  const queued = bridge.runtimeMessages.find((message) => message.type === "queue_messages");
+  assert.equal(queued.messages[0].id, "first-customer-message");
+  assert.equal(queued.messages[0].omnichat.routing.fields.to_id, "123");
+  await bridge.providerEvent({ type: "profiles_detected", profiles: [profile] });
+  await bridge.providerEvent({ type: "profiles_detected", profiles: [profile] });
+  assert.equal(attempts, 2, "the same route is only suppressed after Collector confirms it was saved");
 });
 
 test("partial and stale profile observations do not erase complete observed routing", async () => {

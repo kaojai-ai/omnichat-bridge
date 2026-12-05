@@ -1427,9 +1427,16 @@
     const supplied = providerAdapter.normalizeRouting?.(message.omnichat?.routing);
     const commandRouteValid = supplied?.fields.to_id && !/^0+$/.test(supplied.fields.to_id)
       && accountId && accountId === state.currentAccountId;
+    const observedRoute = cachedRoute(conversationId, accountId);
+    if (commandRouteValid && routeComplete(observedRoute) && observedRoute.to_id !== supplied.fields.to_id) {
+      post({ type: "api_send_result", request_id: requestId, ok: false, execution_stage: "preparation",
+        dispatch_started: false, retryable: false, error_code: "SHOPEE_ROUTING_CONFLICT",
+        error: "The saved Shopee recipient differs from the recipient observed in Seller Chat." });
+      return;
+    }
     routing = commandRouteValid
       ? { ...supplied.fields, shop_id: accountId, conversation_id: conversationId }
-      : cachedRoute(conversationId, accountId);
+      : observedRoute;
     if (!commandRouteValid) {
       postLog("warn", "send_route_fallback", "Legacy Shopee route resolution is deprecated. Provide omnichat.routing.version and fields.to_id; include to_shop_id and biz_id when known. Falling back to cache/lookup.", {
         request_id: requestId, conversation_id: conversationId, provider_account_id: accountId,

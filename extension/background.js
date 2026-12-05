@@ -30,6 +30,7 @@ import { createSessionEligibility } from "./lib/session-eligibility.js";
 import { createStatusReporter } from "./lib/status-reporter.js";
 import { createDeliveryScheduler } from "./lib/delivery-scheduler.js";
 import { createReplyQueue } from "./lib/reply-queue.js";
+import { createShopeeReplyReceipts } from "./lib/shopee-reply-receipts.js";
 import {
   LEGACY_STORAGE,
   STORAGE,
@@ -211,6 +212,10 @@ const INBOUND_LOG_MESSAGES = {
 };
 let mutationQueue = Promise.resolve();
 const replyQueue = createReplyQueue();
+const sendShopeeReplyOnce = createShopeeReplyReceipts({
+  read: async () => (await readStorage([STORAGE.shopeeReplyReceipts]))[STORAGE.shopeeReplyReceipts],
+  write: (entries) => writeStorage({ [STORAGE.shopeeReplyReceipts]: entries }),
+});
 const deliveryScheduler = createDeliveryScheduler(2);
 let commandTabWriteQueue = Promise.resolve();
 const rememberedCommandTabs = new Map();
@@ -1107,6 +1112,10 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   if (message?.type === "sync_line_tab") {
     void syncLineTab(message.tab_id, { retry_access: message.retry_access }).then(respond,
       error => respond({ ok: false, error: error.message || "LINE sync failed." }));
+    return true;
+  }
+  if (message?.type === "persist_shopee_routing") {
+    void persistShopeeRouting(message.observations, _sender.tab).then(respond, () => respond({ ok: false }));
     return true;
   }
   if (message?.type === "cache_profiles") {
@@ -3238,7 +3247,10 @@ async function handleLiveCommand(raw, context, socket) {
       result: replyQueue.run(context.key, async () => {
         void recordLog("info", "live_command", "queue_started", "Reply command left queue.", { request_id: command.request_id, provider: adapter.id, provider_account_id: context.account.provider_account_id, queue_duration_ms: Math.round((globalThis.performance?.now() ?? Date.now()) - receivedAt) });
         queueDurationMs = Math.round((globalThis.performance?.now() ?? Date.now()) - receivedAt);
-        const sent = await sendViaProvider(command, { expectedGeneration: selectedGeneration });
+        const send = () => sendViaProvider(command, { expectedGeneration: selectedGeneration });
+        const sent = adapter.id === "shopee"
+          ? await sendShopeeReplyOnce(JSON.stringify([await metadataScope(context), command.request_id]), send)
+          : await send();
         // A pending extension restart may run as soon as this reply operation exits.
         if (sent?.ok && socket.readyState === WebSocket.OPEN) {
           acknowledge({ type: "send_result", request_id: command.request_id,
@@ -5132,6 +5144,37 @@ function selectBatchMessages(pending) {
     if (selected.length >= MAX_BATCH_MESSAGES) break;
   }
   return selected;
+}
+
+async function persistShopeeRouting(observations, tab) {
+  if (!Array.isArray(observations) || !tab || !shopeeAdapter.matchesUrl(tab.url)) return { ok: false };
+  if (metadataErasing || !hasLocalConsent((await readStorage([STORAGE.consent]))[STORAGE.consent])) return { ok: false };
+  const status = await providerTabStatus(tab);
+  const stored = await readStorage([STORAGE.config, STORAGE.consent, STORAGE.detectedAccounts]);
+  if (metadataErasing || !hasLocalConsent(stored[STORAGE.consent])) return { ok: false };
+  const accountId = status?.current_provider_account_id;
+  const context = accountContextFor(stored, accountId, "shopee");
+  if (!context || !providerAccountMatchesTab(shopeeAdapter, context.account, tab)) return { ok: false };
+  const routes = [];
+  for (const observation of observations.slice(0, 50)) {
+    if (observation?.provider_account_id !== accountId || !/^\d{1,32}$/.test(observation.conversation_id ?? "")) continue;
+    const routing = shopeeAdapter.normalizeRouting(observation.routing);
+    if (!routing?.fields.to_id || /^0+$/.test(routing.fields.to_id)) continue;
+    routes.push({ conversation_id: observation.conversation_id, routing });
+  }
+  if (!routes.length) return { ok: false };
+  const config = context.config;
+  const scopedPath = new URL(config.events_url).pathname.match(/^\/omnichat\/events\/shopee\/[^/]+\/(\d{1,32})$/);
+  if (scopedPath?.[1] !== accountId) return { ok: false };
+  const ack = await signedRequest(config, accountId, {
+    schema: "omnichat.routing_observations", version: 1, batch_id: crypto.randomUUID(), provider: "shopee", routes,
+  });
+  if (ack?.schema !== "omnichat.routing_observations_ack" || ack.version !== 1 || !Array.isArray(ack.conversation_ids)) {
+    return { ok: false };
+  }
+  const saved = new Set(ack.conversation_ids);
+  return { ok: true, provider_account_id: accountId,
+    conversation_ids: routes.filter((route) => saved.has(route.conversation_id)).map((route) => route.conversation_id) };
 }
 
 async function signedRequest(config, providerAccountId, payload, signal) {
