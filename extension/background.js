@@ -1,3 +1,4 @@
+import { shopeeRouteKey, pruneShopeeRoutes, readShopeeRoute, isShopeeRouteFresh } from "./lib/shopee-route-cache.js";
 import { createPollingOwner } from "./lib/polling-owner.js";
 import { createAccountSyncCoordinator } from "./lib/sync-coordinator.js";
 import { forwardLogLevel, automaticLogForwardingEnabled, forwardingBackoff, selectLogBatch, routeLogEntries } from "./lib/log-forwarding.js";
@@ -1115,12 +1116,20 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       if (metadataErasing || !hasLocalConsent(stored[STORAGE.consent])) return { ok: false };
       const adapter = providerAdapterForId(message.provider);
       if (!_sender.tab || !adapter?.matchesUrl(_sender.tab.url)) return { ok: false };
+      const routeGroups = new Map();
       for (const profile of (Array.isArray(message.profiles) ? message.profiles : []).slice(0, 100)) {
         const context = accountContextFor(stored, profile.provider_account_id, message.provider);
-        if (context) await customerMetadata.enrich(await metadataScope(context), {
+        if (!context) continue;
+        if (profile.display_name || profile.avatar_url) await customerMetadata.enrich(await metadataScope(context), {
           conversation_id: profile.conversation_id, participant: profile,
         });
+        if (adapter.id === "shopee" && routingRecipient(profile)) {
+          const group = routeGroups.get(context.key) ?? { context, profiles: [] };
+          group.profiles.push(profile);
+          routeGroups.set(context.key, group);
+        }
       }
+      for (const { context, profiles } of routeGroups.values()) await persistShopeeRoutes(context, profiles);
       return { ok: true };
     }).then(respond, () => respond({ ok: false }));
     return true;
@@ -1809,6 +1818,13 @@ async function prepareAndSendViaProvider(message, state = {}) {
       ? { image_base64: btoa(binary), image_type: imageType }
       : { media_base64: btoa(binary), media_type: imageType };
   }
+  let cachedRouting;
+  if (adapter.id === "shopee" && !adapter.normalizeRouting?.(message.omnichat?.routing)?.fields.to_id) {
+    cachedRouting = await withinDeadline(async () => {
+      const stored = await readStorage([STORAGE.shopeeRoutes]);
+      return readShopeeRoute(stored[STORAGE.shopeeRoutes], context.key, conversationId);
+    }).catch(() => undefined);
+  }
   if (!sessionEligibility.isCurrent(context.key, selectedGeneration)) {
     return { ok: false, error: "Provider readiness or session changed before the reply attempt. Verify the account and retry.",
       execution_stage: "preparation", dispatch_started: false, retryable: true, error_code: "OMNICHAT_BRIDGE_NOT_READY" };
@@ -1827,6 +1843,7 @@ async function prepareAndSendViaProvider(message, state = {}) {
   try {
     result = await withRequestTimeout(() => providerMessenger.send(tab.id, {
       ...message,
+      ...(cachedRouting ? { cached_shopee_routing: cachedRouting } : {}),
       deadline_at_ms: deadlineAt,
       ...imagePayload,
       provider: adapter.id,
@@ -3474,8 +3491,12 @@ chrome.runtime.onStartup.addListener(() => {
   void recordLog("info", "extension", "started", "Extension service worker started.");
   void reconcileLogForwarding().catch(() => {});
   void ensureLiveConnection();
-  void refreshRegionalShopeePermissions().catch((error) => recordUnexpected("provider_bridge_startup", error));
+  void refreshRegionalShopeePermissions()
+    .catch((error) => recordUnexpected("provider_bridge_startup", error))
+    .then(() => runProviderHealthWatchdog())
+    .catch((error) => recordUnexpected("provider_watchdog", error));
   void attemptAllDeliveries({ resetBackoff: false });
+  void persistShopeeRoutes().catch(error => recordUnexpected("shopee_route_cache", error));
 });
 
 chrome.runtime.onUpdateAvailable.addListener((details) => {
@@ -4904,6 +4925,39 @@ function messageKey(message) {
   return `${messageProvider(message)}:${message.conversation_id}:${message.id}`;
 }
 
+async function persistShopeeRoutes(context, messages = []) {
+  const storageKey = STORAGE.shopeeRoutes;
+  await serializeAccountStorage(async () => {
+    const stored = await readStorage([storageKey]);
+    const previous = stored[storageKey] ?? {};
+    const now = Date.now();
+    const routes = pruneShopeeRoutes(previous, now);
+    let changed = Object.keys(routes).length !== Object.keys(previous).length;
+    for (const message of messages) {
+      if (!message.conversation_id) continue;
+      const routing = providerAdapters.get("shopee").normalizeRouting(message.omnichat?.routing);
+      if (!routing?.fields.to_id) continue;
+      const confirmedAt = Date.parse(routing.observed_at);
+      if (!isShopeeRouteFresh(confirmedAt, now)) continue;
+      const key = shopeeRouteKey(context.key, message.conversation_id);
+      const existing = routes[key]?.routing;
+      if (existing && Date.parse(existing.observed_at) > Date.parse(routing.observed_at)) continue;
+      if (existing?.fields.to_id === routing.fields.to_id) {
+        routing.fields = { ...existing.fields, ...routing.fields };
+      }
+      if (existing && JSON.stringify(existing) === JSON.stringify(routing)) continue;
+      routes[key] = { routing, confirmed_at: confirmedAt };
+      changed = true;
+    }
+    if (changed) await writeStorage({ [storageKey]: routes });
+  });
+}
+
+function routingRecipient(message) {
+  const routing = message.omnichat?.routing;
+  return routing && providerAdapters.get("shopee")?.normalizeRouting(routing)?.fields.to_id;
+}
+
 async function queueMessagesForContext(messages, context, shouldFlush) {
   if (context.account.provider === "shopee" && context.account.country && context.account.country !== "TH"
     && !await hasRegionalShopeePermission(globalThis.chrome, context.account)) {
@@ -4927,18 +4981,33 @@ async function queueMessagesForContext(messages, context, shouldFlush) {
     }
     const pending = readAccountState(stored[STORAGE.pending], context.key, []);
     // Capture deduplicates message IDs; only completed history scans own checkpoints.
-    const known = new Set(pending.map(messageKey));
+    const known = new Map(pending.map((message, index) => [messageKey(message), index]));
+    let routingUpdated = false;
     const eligible = [];
     const added = [];
     for (const message of scopedMessages) {
       if (messageProvider(message) !== context.account.provider) continue;
       eligible.push(message);
-      if (known.has(messageKey(message))) continue;
-      known.add(messageKey(message));
+      const key = messageKey(message);
+      const index = known.get(key);
+      if (index !== undefined) {
+        const previous = index < pending.length ? pending[index] : added[index - pending.length];
+        if (message.provider === "shopee" && routingRecipient(message) && !routingRecipient(previous)) {
+          const updated = { ...previous, omnichat: { ...previous.omnichat, routing: message.omnichat.routing } };
+          if (index < pending.length) {
+            pending[index] = updated;
+            routingUpdated = true;
+          } else {
+            added[index - pending.length] = updated;
+          }
+        }
+        continue;
+      }
+      known.set(key, pending.length + added.length);
       added.push(message);
     }
     const writes = {};
-    if (added.length) {
+    if (added.length || routingUpdated) {
       writes[STORAGE.pending] = writeAccountState(
         stored[STORAGE.pending],
         context.key,
@@ -5042,11 +5111,11 @@ async function queueMessages(messages, shouldFlush) {
   }
   const results = [];
   for (const [contextKey, group] of groups) {
-    results.push(await queueMessagesForContext(
-      group,
-      contexts.get(contextKey),
-      shouldFlush,
-    ));
+    const context = contexts.get(contextKey);
+    results.push(await queueMessagesForContext(group, context, shouldFlush));
+    if (context.account.provider === "shopee" && group.some(routingRecipient)) {
+      await persistShopeeRoutes(context, group).catch(error => recordUnexpected("shopee_route_cache", error));
+    }
   }
   return {
     queued: results.reduce((total, result) => total + (Number(result.queued) || 0), 0),
@@ -5542,15 +5611,21 @@ async function flushBatch(context, signal) {
     },
     isMessageScopedDeliveryError,
   );
-  const deliveredKeys = new Set(outcome.delivered.map(messageKey));
-  for (const message of outcome.skipped) deliveredKeys.add(messageKey(message));
+  const deliveredByKey = new Map(outcome.delivered.map((message) => [messageKey(message), message]));
+  const skippedKeys = new Set(outcome.skipped.map(messageKey));
   const failure = outcome.failed[0]?.error ?? outcome.blocked?.error ?? null;
   const failureMessage = failure instanceof Error ? failure.message : String(failure ?? "");
   const now = new Date().toISOString();
   const remaining = await serializeAccountStorage(async () => {
     const current = await readStorage([STORAGE.pending, STORAGE.status]);
     const remaining = readAccountState(current[STORAGE.pending], context.key, [])
-      .filter((message) => !deliveredKeys.has(messageKey(message)));
+      .filter((message) => {
+        const key = messageKey(message);
+        if (skippedKeys.has(key)) return false;
+        const delivered = deliveredByKey.get(key);
+        // Acknowledging an older snapshot must not discard newly captured routing.
+        return !delivered || (message.provider === "shopee" && routingRecipient(message) && !routingRecipient(delivered));
+      });
     const currentStatus = readAccountState(current[STORAGE.status], context.key, {});
     await writeStorage({
       [STORAGE.pending]: writeAccountState(current[STORAGE.pending], context.key, remaining),

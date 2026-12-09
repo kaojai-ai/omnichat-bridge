@@ -1430,6 +1430,10 @@
     routing = commandRouteValid
       ? { ...supplied.fields, shop_id: accountId, conversation_id: conversationId }
       : cachedRoute(conversationId, accountId);
+    if (!routeComplete(routing) && accountId && accountId === sessionAccountId) {
+      const saved = providerAdapter.normalizeRouting?.(message.cached_shopee_routing);
+      if (saved?.fields.to_id) routing = { ...saved.fields, shop_id: accountId, conversation_id: conversationId };
+    }
     if (!commandRouteValid) {
       postLog("warn", "send_route_fallback", "Legacy Shopee route resolution is deprecated. Provide omnichat.routing.version and fields.to_id; include to_shop_id and biz_id when known. Falling back to cache/lookup.", {
         request_id: requestId, conversation_id: conversationId, provider_account_id: accountId,
