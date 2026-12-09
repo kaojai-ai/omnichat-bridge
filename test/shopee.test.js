@@ -397,12 +397,18 @@ test("derives a Shopee reply recipient without a buyer profile for every capture
     for (const endpoints of [
       { from_id: buyer, to_id: "42", to_shop_id: shop },
       { from_id: "42", to_id: buyer, from_shop_id: shop },
+      { from_id: buyer, to_id: "42", from_shop_id: 0, to_shop_id: shop },
+      { from_id: "42", to_id: buyer, from_shop_id: shop, to_shop_id: "0" },
     ]) {
       const [message] = context.OmnichatShopee.parseShopeeMessages({ ...base, ...endpoints }, method, {
         providerAccountIds: [shop],
       });
       assert.equal(message.participant, undefined);
       assert.equal(message.omnichat.routing.fields.to_id, buyer);
+      const rawBuyerShop = endpoints.from_id === buyer ? endpoints.from_shop_id : endpoints.to_shop_id;
+      assert.equal(message.omnichat.routing.fields.to_shop_id, rawBuyerShop === undefined ? undefined : "0");
+      assert.equal(message.provider_account_id, shop);
+      assert.equal(endpoints.from_id === buyer ? message.sender_account_id : message.recipient_account_id, undefined);
       assert.equal(message.omnichat.routing.observed_at, message.observed_at);
     }
   }

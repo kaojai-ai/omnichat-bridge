@@ -273,7 +273,9 @@ function parseShopeeMessages(payload, captureMethod, { providerAccountIds = [] }
     const buyer = side === "from" ? message.from_id : side === "to" ? message.to_id : null;
     const buyerId = string(buyer);
     const participant = participantFromMessage(message, side, buyerId);
-    const buyerShopId = side === "from" ? senderAccountId : recipientAccountId;
+    // Account matching ignores zero, but the reply payload preserves an explicit zero.
+    const buyerShop = side === "from" ? message.from_shop_id : message.to_shop_id;
+    const buyerShopId = typeof buyerShop === "string" || Number.isSafeInteger(buyerShop) ? string(buyerShop) : null;
     const replyTo = detectedShopIds.has(providerAccountId)
       && (typeof buyer === "string" || Number.isSafeInteger(buyer))
       && /^[0-9]{1,32}$/.test(buyerId ?? "") && !/^0+$/.test(buyerId)
