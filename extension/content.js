@@ -27,6 +27,9 @@
   const routingByConversation = new Map();
   const pendingOutbound = new Map();
   const pendingApiSends = new Map();
+  const shopeeSendReceipts = new Map();
+  const heldShopeeEchoes = new Map();
+  const queueingShopeeEchoes = new Set();
   const pendingProviderPreparations = new Map();
   const realtimeMessageKeys = globalThis.OmnichatMessageIdCache.create();
   let activeConversationId = null;
@@ -59,6 +62,9 @@
   let resumeSyncTimer;
   const MAX_REPLY_TEXT_LENGTH = 2_000;
   const MAX_REPLY_IMAGE_BYTES = 10 * 1024 * 1024;
+  const SHOPEE_ECHO_WAIT_MS = 1_000;
+  const SHOPEE_RECEIPT_TTL_MS = 60_000;
+  const MAX_SHOPEE_RECEIPTS = 500;
 
   const post = (message) => {
     if (!isBridgeActive()) return;
@@ -185,6 +191,46 @@
     return null;
   }
 
+  function releaseShopeeEcho(key, clientMessageId = null) {
+    const held = heldShopeeEchoes.get(key);
+    if (!held) return;
+    clearTimeout(held.timeout);
+    heldShopeeEchoes.delete(key);
+    held.resolve(clientMessageId);
+  }
+
+  function settleShopeeSend(pending, providerMessageId) {
+    if (providerAdapter.id !== "shopee" || !pending.accountId || !pending.clientMessageId.startsWith("omc_")) return;
+    const receiptKey = providerMessageId
+      ? JSON.stringify([pending.accountId, pending.conversationId, providerMessageId]) : null;
+    if (receiptKey) {
+      shopeeSendReceipts.set(receiptKey, { clientMessageId: pending.clientMessageId, expiresAt: Date.now() + SHOPEE_RECEIPT_TTL_MS });
+      if (shopeeSendReceipts.size > MAX_SHOPEE_RECEIPTS) {
+        shopeeSendReceipts.delete(shopeeSendReceipts.keys().next().value);
+      }
+    }
+    for (const [key, held] of heldShopeeEchoes) {
+      if (key === receiptKey) releaseShopeeEcho(key, pending.clientMessageId);
+      else if (held.sends.delete(pending) && held.sends.size === 0) releaseShopeeEcho(key);
+    }
+  }
+
+  function shopeeEchoCorrelation(message, accountId, key) {
+    const receipt = shopeeSendReceipts.get(key);
+    if (receipt?.expiresAt > Date.now()) return receipt.clientMessageId;
+    if (receipt) shopeeSendReceipts.delete(key);
+
+    const sends = new Set([...pendingApiSends.values()].filter((pending) =>
+      pending.accountId === accountId && pending.conversationId === message.conversation_id
+      && pending.clientMessageId.startsWith("omc_")
+    ));
+    if (!sends.size) return null;
+    return new Promise((resolve) => {
+      const timeout = setTimeout(() => releaseShopeeEcho(key), SHOPEE_ECHO_WAIT_MS);
+      heldShopeeEchoes.set(key, { message, sends, resolve, timeout });
+    });
+  }
+
   function finishPendingApiSend(requestId, pending) {
     const providerMessageId = String(
       pending.result?.provider_message_id ?? pending.echo?.id ?? ""
@@ -193,6 +239,8 @@
       pendingApiSends.delete(requestId);
       clearTimeout(pending.timeout);
       if (pending.providerIdTimeout) clearTimeout(pending.providerIdTimeout);
+      const receiptId = pending.result?.ok ? pending.result.provider_message_id : null;
+      settleShopeeSend(pending, typeof receiptId === "string" ? receiptId.trim() : null);
       pending.resolve({
         ok: true,
         provider_message_id: providerMessageId,
@@ -206,6 +254,7 @@
         if (pendingApiSends.get(requestId) !== pending) return;
         pendingApiSends.delete(requestId);
         clearTimeout(pending.timeout);
+        settleShopeeSend(pending);
         pending.resolve({ ok: false, uncertain: true, error: `${providerLabel} did not return a provider message ID.`,
           diagnostics: { diagnostic_version: 1, provider: providerAdapter.id, operation: "confirm",
             command_type: pending.commandType, delivery_uncertain: true, failure_kind: "unrecognized_response" } });
@@ -215,6 +264,7 @@
     if (!pending.result) return;
     pendingApiSends.delete(requestId);
     clearTimeout(pending.timeout);
+    settleShopeeSend(pending);
     pending.resolve({
       ok: false,
       ...(["queue", "preparation", "provider_dispatch", "completed"].includes(pending.result.execution_stage)
@@ -865,38 +915,68 @@
   }
 
   async function handleRealtimeEvent(body, captureMethod = "realtime_socket") {
-    const messages = [];
-    const capturedKeys = [];
+    const immediate = [];
+    const held = [];
     for (const message of addConversationProfile(normalizedMessages(body, captureMethod))) {
+      const accountId = message.provider_account_id ?? message.participant?.provider_account_id
+        ?? currentProviderAccountId ?? (providerAccountIds.length === 1 ? providerAccountIds[0] : "unverified");
+      const captureKey = [providerAdapter.id, accountId, message.conversation_id, message.id];
+      const outbound = providerAdapter.id === "shopee" && accountId !== "unverified"
+        && (message.sender_account_id === accountId || message.sender_id === accountId)
+        && message.recipient_account_id !== accountId && message.recipient_id !== accountId;
+      const shopeeKey = outbound ? JSON.stringify(captureKey.slice(1)) : null;
+      const tag = message.client_message_id?.startsWith("omc_") ? message.client_message_id : null;
+      if (shopeeKey && tag) releaseShopeeEcho(shopeeKey, tag);
+
       const apiSend = findPendingApiSend(message);
       if (apiSend) {
         apiSend.pending.echo = message;
         finishPendingApiSend(apiSend.requestId, apiSend.pending);
       }
-
-      const accountId = message.provider_account_id ?? message.participant?.provider_account_id
-        ?? currentProviderAccountId ?? (providerAccountIds.length === 1 ? providerAccountIds[0] : "unverified");
-      if (realtimeMessageKeys.has(providerAdapter.id, accountId, message.conversation_id, message.id)) continue;
-      capturedKeys.push([providerAdapter.id, accountId, message.conversation_id, message.id]);
+      if (realtimeMessageKeys.has(...captureKey) || queueingShopeeEchoes.has(shopeeKey)) continue;
+      if (shopeeKey) {
+        queueingShopeeEchoes.add(shopeeKey);
+        const correlation = tag ? null : shopeeEchoCorrelation(message, accountId, shopeeKey);
+        if (typeof correlation === "string") {
+          immediate.push({ message: { ...message, client_message_id: correlation }, captureKey, shopeeKey });
+          continue;
+        }
+        if (correlation) {
+          held.push(correlation.then(clientMessageId => queueRealtimeMessages([{
+            message: clientMessageId ? { ...message, client_message_id: clientMessageId } : message,
+            captureKey,
+            shopeeKey,
+          }])));
+          continue;
+        }
+      }
 
       const key = outboundKey(message.conversation_id, message.text ?? "");
       const pending = pendingOutbound.get(key);
-      if (!pending) {
-        messages.push(message);
-        continue;
-      }
-      if (pending.timeout) clearTimeout(pending.timeout);
-      pendingOutbound.delete(key);
-      messages.push({
-        ...message,
-        command_id: pending.commandId,
-        client_message_id: message.client_message_id ?? pending.clientMessageId,
-      });
+      if (pending) {
+        if (pending.timeout) clearTimeout(pending.timeout);
+        pendingOutbound.delete(key);
+        immediate.push({
+          message: { ...message, command_id: pending.commandId, client_message_id: message.client_message_id ?? pending.clientMessageId },
+          captureKey,
+          shopeeKey,
+        });
+      } else immediate.push({ message, captureKey, shopeeKey });
     }
-    if (!messages.length) return;
-    const result = await sendRuntimeMessage({ type: "queue_messages", messages, flush: true });
-    if (result?.ok) {
-      for (const key of capturedKeys) realtimeMessageKeys.add(...key);
+    await Promise.all([queueRealtimeMessages(immediate), ...held]);
+  }
+
+  async function queueRealtimeMessages(entries) {
+    if (!entries.length || !isBridgeActive()) return;
+    const messages = entries.map(({ message }) => message);
+    let result;
+    try {
+      result = await sendRuntimeMessage({ type: "queue_messages", messages, flush: true });
+      if (result?.ok) {
+        for (const { captureKey } of entries) realtimeMessageKeys.add(...captureKey);
+      }
+    } finally {
+      for (const { shopeeKey } of entries) queueingShopeeEchoes.delete(shopeeKey);
     }
     log(result?.ok ? "info" : "error", "realtime_processed", result?.ok
       ? "Realtime provider event processed."
@@ -1064,6 +1144,7 @@
         const pending = pendingApiSends.get(requestId);
         if (!pending) return;
         pendingApiSends.delete(requestId);
+        settleShopeeSend(pending);
         if (pending.echo?.id) {
           resolve({ ok: true, provider_message_id: pending.echo.id });
           return;
@@ -1077,6 +1158,7 @@
         timeout,
         conversationId,
         clientMessageId,
+        accountId: typeof message.provider_account_id === "string" ? message.provider_account_id : null,
         commandType,
         echo: null,
         result: null,
@@ -1433,6 +1515,10 @@
 
   const dispose = (reason = "Content bridge was replaced.") => {
     if (disposed) return false;
+    if (heldShopeeEchoes.size) {
+      const messages = [...heldShopeeEchoes.values()].map(({ message }) => message);
+      void sendRuntimeMessage({ type: "queue_messages", messages, flush: true });
+    }
     disposed = true;
     clearTimeout(resumeSyncTimer);
     realtimeMessageKeys.clear();
@@ -1458,6 +1544,9 @@
       pending.resolve({ ok: false, uncertain: true, error: reason });
     }
     pendingApiSends.clear();
+    for (const key of heldShopeeEchoes.keys()) releaseShopeeEcho(key);
+    shopeeSendReceipts.clear();
+    queueingShopeeEchoes.clear();
     for (const pending of pendingProviderPreparations.values()) {
       clearTimeout(pending.timeout);
       pending.resolve({ ok: false, error: reason });

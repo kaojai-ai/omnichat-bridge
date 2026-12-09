@@ -295,6 +295,133 @@ test("queues an API echo after the provider result completes the send", async ()
   );
 });
 
+const shopeeCommand = { ...command, client_message_id: "omc_fixture", provider_account_id: "100000001" };
+const shopeeSocketEcho = {
+  id: echo.id,
+  conversation_id: echo.conversation_id,
+  from_id: "shop-user-1",
+  from_shop_id: 100000001,
+  to_id: "buyer-1",
+  type: "text",
+  created_timestamp: 1_753_225_200,
+  content: { text: "Hello" },
+};
+const shopeeReceipt = {
+  type: "api_send_result",
+  request_id: shopeeCommand.request_id,
+  ok: true,
+  provider_message_id: shopeeSocketEcho.id,
+};
+const queuedMessages = bridge => bridge.runtimeMessages
+  .filter(message => message.type === "queue_messages").flatMap(message => message.messages);
+const captureShopeeMessages = (bridge, ...messages) => bridge.providerEvent({
+  type: "realtime_event",
+  body: { messages },
+});
+
+test("holds only the early Shopee echo and tags it once after the exact receipt", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  const sending = bridge.sendCommand(shopeeCommand);
+  const incoming = { ...shopeeSocketEcho, id: "incoming", from_id: "buyer-1", from_shop_id: 0,
+    to_id: "shop-user-1", to_shop_id: 100000001 };
+  await captureShopeeMessages(bridge, shopeeSocketEcho, incoming);
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  assert.deepEqual(queuedMessages(bridge).map(message => message.id), ["incoming"]);
+
+  await bridge.providerEvent(shopeeReceipt);
+  assert.equal((await sending).provider_message_id, shopeeSocketEcho.id);
+  assert.deepEqual(queuedMessages(bridge).map(message => [message.id, message.client_message_id]),
+    [["incoming", undefined], [shopeeSocketEcho.id, "omc_fixture"]]);
+});
+
+test("keeps the tag from a Shopee duplicate that arrived while the first echo was held", async () => {
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  const sending = bridge.sendCommand(shopeeCommand);
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  assert.equal(queuedMessages(bridge).length, 0);
+
+  await captureShopeeMessages(bridge, {
+    ...shopeeSocketEcho, content: { ...shopeeSocketEcho.content, uid: "omc_fixture" },
+  });
+  assert.equal((await sending).provider_message_id, shopeeSocketEcho.id);
+  assert.deepEqual(queuedMessages(bridge).map(message => [message.id, message.client_message_id]),
+    [[shopeeSocketEcho.id, "omc_fixture"]]);
+});
+
+test("uses a prior receipt only for the exact Shopee shop, conversation, and native message ID", async () => {
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  const sending = bridge.sendCommand(shopeeCommand);
+  await bridge.providerEvent(shopeeReceipt);
+  assert.equal((await sending).provider_message_id, shopeeSocketEcho.id);
+
+  await captureShopeeMessages(bridge, { ...shopeeSocketEcho, from_shop_id: 100000002 });
+  await captureShopeeMessages(bridge, { ...shopeeSocketEcho, conversation_id: "other-chat" });
+  await captureShopeeMessages(bridge, { ...shopeeSocketEcho, id: "manual-same-text" });
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  assert.deepEqual(queuedMessages(bridge).map(message => [message.id, message.client_message_id]),
+    [[shopeeSocketEcho.id, undefined], [shopeeSocketEcho.id, undefined], ["manual-same-text", undefined],
+      [shopeeSocketEcho.id, "omc_fixture"]]);
+});
+
+test("releases an unrelated Shopee echo unchanged after an accepted different native ID", async () => {
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  const sending = bridge.sendCommand(shopeeCommand);
+  const manual = { ...shopeeSocketEcho, content: { text: "Hello", uid: "manual-client-id" } };
+  await captureShopeeMessages(bridge, manual);
+  assert.equal(queuedMessages(bridge).length, 0);
+
+  await bridge.providerEvent({ ...shopeeReceipt, provider_message_id: "different-id" });
+  assert.equal((await sending).provider_message_id, "different-id");
+  assert.deepEqual(queuedMessages(bridge).map(message => message.client_message_id), ["manual-client-id"]);
+});
+
+test("releases an untagged Shopee echo after a bounded wait for the receipt", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  const sending = bridge.sendCommand(shopeeCommand);
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  assert.equal(queuedMessages(bridge).length, 0);
+
+  t.mock.timers.tick(1_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(queuedMessages(bridge).map(message => [message.id, message.client_message_id]),
+    [[shopeeSocketEcho.id, undefined]]);
+
+  await bridge.providerEvent({ ...shopeeReceipt, ok: false, provider_message_id: undefined });
+  assert.equal((await sending).ok, false);
+});
+
+test("retries a tagged Shopee echo when its first queue request fails", async () => {
+  let attempts = 0;
+  const bridge = contentBridge(undefined, { realShopeeParser: true, runtimeHandler: message => {
+    if (message.type === "queue_messages") return { ok: ++attempts > 1 };
+    return { ok: true };
+  } });
+  const sending = bridge.sendCommand(shopeeCommand);
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  await bridge.providerEvent(shopeeReceipt);
+  await sending;
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  assert.deepEqual(queuedMessages(bridge).map(message => message.client_message_id), ["omc_fixture", "omc_fixture"]);
+});
+
+test("disposing the Shopee bridge releases its waiting capture and send state", async () => {
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  const sending = bridge.sendCommand(shopeeCommand);
+  await captureShopeeMessages(bridge, shopeeSocketEcho);
+  bridge.reattach();
+  assert.equal((await sending).uncertain, true);
+  await bridge.providerEvent(shopeeReceipt);
+  assert.deepEqual(queuedMessages(bridge).map(message => [message.id, message.client_message_id]),
+    [[shopeeSocketEcho.id, undefined]]);
+
+  await captureShopeeMessages(bridge, { ...shopeeSocketEcho, id: "after-reattach" });
+  assert.deepEqual(queuedMessages(bridge).map(message => [message.id, message.client_message_id]),
+    [[shopeeSocketEcho.id, undefined], ["after-reattach", undefined]]);
+});
+
 test("waits for the recovered native ID after an acknowledged API send", async () => {
   const bridge = contentBridge();
   const result = bridge.sendCommand(command);
