@@ -782,6 +782,19 @@ for (const sellerCentre of [false, true]) {
   });
 }
 
+test("persistent Shopee route sends with an empty tab cache and unavailable lookup", async () => {
+  const bridge = createBridge({ sellerCentre: true, conversationPages: [{ conversations: [] }], listFailure: true });
+  bridge.state.currentAccountId = "207459663";
+  const { result } = await bridge.send({ ...baseCommand, provider_account_id: "207459663",
+    command_type: "send_text", text: "Saved route",
+    cached_shopee_routing: commandRouting({ to_id: "123456789", to_shop_id: "1834183330" }).routing });
+  assert.equal(result.ok, true);
+  assert.equal(bridge.listRequests.length, 0);
+  assert.equal(bridge.nativePayloads.length, 1);
+  assert.equal(bridge.nativePayloads[0].to_id, 123456789);
+  assert.equal(bridge.nativePayloads[0].to_shop_id, 1834183330);
+});
+
 test("unsupported command routing warns and falls back to existing cached destination", async () => {
   const bridge = createBridge({ sellerCentre: true });
   bridge.state.currentAccountId = "shop-1";

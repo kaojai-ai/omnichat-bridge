@@ -579,10 +579,18 @@
       if (Object.keys(fields).length) {
         profilesByConversation.set(key, { ...normalizedProfile, ...previous, ...fields });
         if (profilesByConversation.size > 1_000) profilesByConversation.delete(profilesByConversation.keys().next().value);
-        discovered.push({ ...normalizedProfile, ...fields, conversation_id: conversationId });
+      }
+      const persistRoute = providerAdapter.id === "shopee" && route?.fields.to_id
+        && profile.provider_account_id === currentProviderAccountId;
+      if (Object.keys(fields).length || persistRoute) {
+        discovered.push({ ...normalizedProfile, ...fields, conversation_id: conversationId,
+          ...(persistRoute ? { omnichat: { routing: route } } : {}) });
       }
     }
-    if (discovered.length) void sendRuntimeMessage({ type: "cache_profiles", provider: providerAdapter.id, profiles: discovered });
+    for (let index = 0; index < discovered.length; index += 100) {
+      void sendRuntimeMessage({ type: "cache_profiles", provider: providerAdapter.id,
+        profiles: discovered.slice(index, index + 100) });
+    }
   }
 
   function addConversationProfile(messages) {
