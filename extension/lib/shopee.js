@@ -48,7 +48,7 @@ function profileUrl(value) {
   }
 }
 
-function participantFromMessage(message, senderId, recipientId, senderAccountId, recipientAccountId, ownerAccountId = null) {
+function buyerSide(message, senderId, recipientId, senderAccountId, recipientAccountId, ownerAccountId) {
   const shopId = shopAccountId(message.shop_id);
   const senderIsShop = ownerAccountId
     ? senderAccountId === ownerAccountId || (shopId === ownerAccountId && senderId === shopId)
@@ -58,10 +58,12 @@ function participantFromMessage(message, senderId, recipientId, senderAccountId,
     : Boolean(recipientAccountId || (shopId && recipientId === shopId));
   if (senderIsShop === recipientIsShop) return null;
 
-  const incoming = recipientIsShop;
-  const side = incoming ? "from" : "to";
+  return recipientIsShop ? "from" : "to";
+}
+
+function participantFromMessage(message, side, id) {
+  if (!side || !id) return null;
   const sideUser = record(message[`${side}_user`]) ?? record(message[side]);
-  const id = incoming ? senderId : recipientId;
   const displayName = string(message[`${side}_user_name`])
     ?? string(message[`${side}_name`])
     ?? string(sideUser?.display_name)
@@ -76,7 +78,7 @@ function participantFromMessage(message, senderId, recipientId, senderAccountId,
     sideUser?.avatar,
     sideUser?.avatarUrl,
   ].map(profileUrl).find(Boolean) ?? null;
-  if (!id || (!displayName && !avatarUrl)) return null;
+  if (!displayName && !avatarUrl) return null;
   return {
     id,
     ...(displayName ? { display_name: displayName } : {}),
@@ -260,7 +262,7 @@ function parseShopeeMessages(payload, captureMethod, { providerAccountIds = [] }
       : contentUrl
         ?? (parsedType.type === "sticker" ? stickerCdnUrl(content) : null)
         ?? messageUrl;
-    const participant = participantFromMessage(
+    const side = buyerSide(
       message,
       senderId,
       recipientId,
@@ -268,6 +270,13 @@ function parseShopeeMessages(payload, captureMethod, { providerAccountIds = [] }
       recipientAccountId,
       detectedShopIds.size ? providerAccountId : null,
     );
+    const buyer = side === "from" ? message.from_id : side === "to" ? message.to_id : null;
+    const buyerId = string(buyer);
+    const participant = participantFromMessage(message, side, buyerId);
+    const replyTo = detectedShopIds.has(providerAccountId)
+      && (typeof buyer === "string" || Number.isSafeInteger(buyer))
+      && /^[0-9]{1,32}$/.test(buyerId ?? "") && !/^0+$/.test(buyerId)
+      ? buyerId : null;
     if (!id || !conversationId || !senderId || !recipientId || (parsedType.type === "text" && (!text || text.length > 20_000))) continue;
     const key = `${conversationId}:${id}`;
     if (seen.has(key)) continue;
@@ -288,6 +297,7 @@ function parseShopeeMessages(payload, captureMethod, { providerAccountIds = [] }
       ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
       ...(url ? { media_url: url } : {}),
       ...(participant ? { participant } : {}),
+      ...(replyTo ? { omnichat: { routing: { version: 1, fields: { to_id: replyTo }, observed_at: observedAt } } } : {}),
       ...(parsedType.type === "product" && string(content?.product_id)
         ? {
           product: {

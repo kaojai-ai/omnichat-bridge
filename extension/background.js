@@ -3474,7 +3474,10 @@ chrome.runtime.onStartup.addListener(() => {
   void recordLog("info", "extension", "started", "Extension service worker started.");
   void reconcileLogForwarding().catch(() => {});
   void ensureLiveConnection();
-  void refreshRegionalShopeePermissions().catch((error) => recordUnexpected("provider_bridge_startup", error));
+  void refreshRegionalShopeePermissions()
+    .catch((error) => recordUnexpected("provider_bridge_startup", error))
+    .then(() => runProviderHealthWatchdog())
+    .catch((error) => recordUnexpected("provider_watchdog", error));
   void attemptAllDeliveries({ resetBackoff: false });
 });
 
@@ -4904,6 +4907,11 @@ function messageKey(message) {
   return `${messageProvider(message)}:${message.conversation_id}:${message.id}`;
 }
 
+function routingRecipient(message) {
+  const routing = message.omnichat?.routing;
+  return routing && providerAdapters.get("shopee")?.normalizeRouting(routing)?.fields.to_id;
+}
+
 async function queueMessagesForContext(messages, context, shouldFlush) {
   if (context.account.provider === "shopee" && context.account.country && context.account.country !== "TH"
     && !await hasRegionalShopeePermission(globalThis.chrome, context.account)) {
@@ -4927,18 +4935,33 @@ async function queueMessagesForContext(messages, context, shouldFlush) {
     }
     const pending = readAccountState(stored[STORAGE.pending], context.key, []);
     // Capture deduplicates message IDs; only completed history scans own checkpoints.
-    const known = new Set(pending.map(messageKey));
+    const known = new Map(pending.map((message, index) => [messageKey(message), index]));
+    let routingUpdated = false;
     const eligible = [];
     const added = [];
     for (const message of scopedMessages) {
       if (messageProvider(message) !== context.account.provider) continue;
       eligible.push(message);
-      if (known.has(messageKey(message))) continue;
-      known.add(messageKey(message));
+      const key = messageKey(message);
+      const index = known.get(key);
+      if (index !== undefined) {
+        const previous = index < pending.length ? pending[index] : added[index - pending.length];
+        if (message.provider === "shopee" && routingRecipient(message) && !routingRecipient(previous)) {
+          const updated = { ...previous, omnichat: { ...previous.omnichat, routing: message.omnichat.routing } };
+          if (index < pending.length) {
+            pending[index] = updated;
+            routingUpdated = true;
+          } else {
+            added[index - pending.length] = updated;
+          }
+        }
+        continue;
+      }
+      known.set(key, pending.length + added.length);
       added.push(message);
     }
     const writes = {};
-    if (added.length) {
+    if (added.length || routingUpdated) {
       writes[STORAGE.pending] = writeAccountState(
         stored[STORAGE.pending],
         context.key,
@@ -5542,15 +5565,21 @@ async function flushBatch(context, signal) {
     },
     isMessageScopedDeliveryError,
   );
-  const deliveredKeys = new Set(outcome.delivered.map(messageKey));
-  for (const message of outcome.skipped) deliveredKeys.add(messageKey(message));
+  const deliveredByKey = new Map(outcome.delivered.map((message) => [messageKey(message), message]));
+  const skippedKeys = new Set(outcome.skipped.map(messageKey));
   const failure = outcome.failed[0]?.error ?? outcome.blocked?.error ?? null;
   const failureMessage = failure instanceof Error ? failure.message : String(failure ?? "");
   const now = new Date().toISOString();
   const remaining = await serializeAccountStorage(async () => {
     const current = await readStorage([STORAGE.pending, STORAGE.status]);
     const remaining = readAccountState(current[STORAGE.pending], context.key, [])
-      .filter((message) => !deliveredKeys.has(messageKey(message)));
+      .filter((message) => {
+        const key = messageKey(message);
+        if (skippedKeys.has(key)) return false;
+        const delivered = deliveredByKey.get(key);
+        // Acknowledging an older snapshot must not discard newly captured routing.
+        return !delivered || (message.provider === "shopee" && routingRecipient(message) && !routingRecipient(delivered));
+      });
     const currentStatus = readAccountState(current[STORAGE.status], context.key, {});
     await writeStorage({
       [STORAGE.pending]: writeAccountState(current[STORAGE.pending], context.key, remaining),

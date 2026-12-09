@@ -180,7 +180,7 @@ for (const command_type of ["send_video", "send_file"]) {
 test("actual Shopee parser keeps session ownership across realtime and historical recovery", async () => {
   const bridge = contentBridge("/new-webchat/conversations", { localConsent: true, realShopeeParser: true });
   await bridge.providerEvent({ type: "accounts_detected", accounts: [{ provider: "shopee", provider_account_id: "active-shop" }] });
-  const raw = { id: "realtime-owned", conversation_id: "fixture-chat", from_id: "seller-user", to_id: "buyer-user",
+  const raw = { id: "realtime-owned", conversation_id: "fixture-chat", from_id: "seller-user", to_id: "987654321123456789",
     from_shop_id: "active-shop", to_shop_id: "buyer-shop", type: "text", content: { text: "Fixture reply" } };
   await bridge.providerEvent({ type: "realtime_event", body: { messages: [raw] } });
   await bridge.providerEvent({ type: "recovery_batch", request_id: "history:fixture", provider_account_id: "active-shop",
@@ -191,6 +191,7 @@ test("actual Shopee parser keeps session ownership across realtime and historica
     assert.equal(message.provider_account_id, "active-shop");
     assert.equal(message.sender_account_id, "active-shop");
     assert.equal(message.recipient_account_id, "buyer-shop");
+    assert.equal(message.omnichat.routing.fields.to_id, "987654321123456789");
   }
 });
 

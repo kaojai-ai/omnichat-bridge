@@ -236,3 +236,27 @@ test("legacy scan migration never infers completeness from pending messages", as
   assert.equal(result.state.watermark, null);
   assert.equal(readAccountState(state[STORAGE.pending], a.key)[0].id, "unscanned-live");
 });
+
+test("retains a pending Shopee message when an older upload ACK lacks its newly learned route", { timeout: 3000 }, async () => {
+  const h = harness({
+    providerAdapters: { get: () => ({ normalizeRouting: routing => routing }) },
+  });
+  const account = { key: "shop", account: { provider: "shopee", provider_account_id: "shop" } };
+  const captured = { ...message("m"), provider: "shopee" };
+  await h.runtime.queueMessagesForContext([captured], account, false);
+  const upload = h.runtime.flushBatch(account);
+  while (!h.uploads.length) await turn();
+  const routing = { version: 1, fields: { to_id: "123" }, observed_at: captured.event_timestamp };
+  await h.runtime.queueMessagesForContext([{ ...captured, omnichat: { routing } }], account, false);
+  h.uploads[0].resolve({ delivered: h.uploads[0].selected, skipped: [], failed: [] });
+  assert.equal((await upload).pending, 1);
+
+  const retry = h.runtime.flushBatch(account);
+  while (h.uploads.length < 2) await turn();
+  const batch = h.uploads[1].selected;
+  assert.equal(batch.length, 1);
+  assert.equal(batch[0].id, captured.id);
+  assert.deepEqual(batch[0].omnichat.routing, routing);
+  h.uploads[1].resolve({ delivered: batch, skipped: [], failed: [] });
+  assert.equal((await retry).pending, 0);
+});

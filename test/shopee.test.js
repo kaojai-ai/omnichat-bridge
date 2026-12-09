@@ -386,3 +386,34 @@ test("unrelated or ambiguous detected ownership rejects messages before account 
   }
   assert.equal(context.OmnichatShopee.parseShopeeMessages({ ...raw, from_shop_id: 0, to_shop_id: 0 }, "poll", { providerAccountIds: ["active-shop"] }).length, 0);
 });
+
+test("derives a Shopee reply recipient without a buyer profile for every capture method", () => {
+  const buyer = "987654321123456789";
+  const shop = "123456789";
+  const base = {
+    id: "message", conversation_id: "chat", type: "text", content: { text: "Hello" },
+  };
+  for (const method of ["realtime_socket", "poll", "history_recovery"]) {
+    for (const endpoints of [
+      { from_id: buyer, to_id: "42", to_shop_id: shop },
+      { from_id: "42", to_id: buyer, from_shop_id: shop },
+    ]) {
+      const [message] = context.OmnichatShopee.parseShopeeMessages({ ...base, ...endpoints }, method, {
+        providerAccountIds: [shop],
+      });
+      assert.equal(message.participant, undefined);
+      assert.equal(message.omnichat.routing.fields.to_id, buyer);
+      assert.equal(message.omnichat.routing.observed_at, message.observed_at);
+    }
+  }
+  for (const endpoints of [
+    { from_id: 987654321123456789, to_id: "42", to_shop_id: shop },
+    { from_id: buyer, to_id: "42", shop_id: shop },
+    { from_id: buyer, to_id: "42", from_shop_id: shop, to_shop_id: shop },
+  ]) {
+    const [message] = context.OmnichatShopee.parseShopeeMessages({ ...base, ...endpoints }, "realtime_socket", {
+      providerAccountIds: [shop],
+    });
+    assert.equal(message.omnichat, undefined);
+  }
+});

@@ -601,7 +601,11 @@
         profilesByConversation.set(key, participant);
         if (profilesByConversation.size > 1_000) profilesByConversation.delete(profilesByConversation.keys().next().value);
       }
-      const routing = routingByConversation.get(JSON.stringify([accountId, message.conversation_id]));
+      const observedRoute = routingByConversation.get(key);
+      const messageRoute = message.omnichat?.routing;
+      const routing = messageRoute && observedRoute && !observedRoute.fields.to_id
+        ? { ...messageRoute, fields: { ...observedRoute.fields, ...messageRoute.fields } }
+        : observedRoute ?? messageRoute;
       return {
         ...message,
         ...(routing ? { omnichat: { routing } } : {}),
