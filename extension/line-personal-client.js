@@ -13,11 +13,12 @@ import { personalCommandClient } from "./lib/line-personal-command.js";
 import { createPersonalProfiles } from "./lib/line-personal-profiles.js";
 import { STORAGE, hasLocalConsent, readStorage } from "./lib/storage.js";
 
-const ui = Object.fromEntries(["status", "authorization", "qr", "pin", "pin-help", "account", "name", "id", "copy", "connect", "disconnect", "reconnect", "countdown"].map((name) => [name, document.getElementById(`personal-${name}`)]));
+const ui = Object.fromEntries(["status", "authorization", "qr", "pin", "pin-help", "account", "name", "id", "copy", "connect", "disconnect", "delete-account", "reconnect", "countdown"].map((name) => [name, document.getElementById(`personal-${name}`)]));
 const requestedAccount = new URL(location.href).searchParams.get("account");
 const scope = /^u[a-f0-9]{32}$/i.test(requestedAccount ?? "") ? requestedAccount : "setup";
 const tab = await chrome.tabs.getCurrent();
 let session = null;
+let stopping = false;
 let port;
 let closed = false;
 const receipts = new Map();
@@ -393,6 +394,7 @@ async function start(value) {
     if (!active(value)) return;
     const profile = base.profile;
     if (!profile?.mid || (scope !== "setup" && profile.mid !== scope)) { await storage.clear(); throw new Error("ACCOUNT_MISMATCH"); }
+    ui["delete-account"].hidden = false;
     value.ready = true; value.lastSuccess = Date.now();
     ui.authorization.hidden = true; ui.pin.textContent = "";
     ui.account.hidden = false; ui.name.textContent = profile.displayName || "LINE Personal"; ui.id.textContent = profile.mid;
@@ -454,20 +456,37 @@ async function runConnection(value) {
   }
 }
 
-async function disconnect() {
+async function disconnect({ erase = false, revokeConsent = false } = {}) {
+  if (stopping && !revokeConsent) return;
+  stopping = true;
   const value = session;
-  session = null; value?.controller.abort();
-  if (value?.storage) await value.storage.clear();
-  else {
-    await navigator.locks.request(`omnichat-line-personal:${scope}`, async () => {
-      await (await personalSessionStorage(scope)).clear();
-    });
-  }
+  session = null;
+  value?.controller.abort();
   receipts.clear();
-  ui.account.hidden = true; ui.authorization.hidden = true; ui.pin.textContent = "";
-  ui.connect.hidden = false; ui.connect.disabled = false; ui.disconnect.hidden = true;
-  ui.connect.textContent = "Connect LINE";
-  report("Disconnected. Local session removed."); changed();
+  changed();
+  ui.account.hidden = true;
+  ui.authorization.hidden = true;
+  ui.pin.textContent = "";
+  ui.connect.disabled = true;
+  ui.disconnect.hidden = true;
+  try {
+    await navigator.locks.request(`omnichat-line-personal:${scope}`, async () => {
+      if (revokeConsent) {
+        await clearPersonalSessions();
+      } else {
+        const storage = await personalSessionStorage(scope);
+        if (erase) await storage.clear();
+        else await storage.set("paused", true);
+      }
+    });
+    ui["delete-account"].hidden = erase || revokeConsent;
+    ui.connect.textContent = erase || revokeConsent ? "Connect LINE" : "Reconnect LINE";
+    report(erase || revokeConsent ? "Local LINE account data removed." : "Disconnected. Reconnect LINE to resume polling.");
+  } finally {
+    stopping = false;
+    ui.connect.hidden = false;
+    ui.connect.disabled = false;
+  }
 }
 
 function reportStorageFailure(error) {
@@ -477,12 +496,12 @@ function reportStorageFailure(error) {
 
 const requireConsent = await initializeConnectionPage({
   onConsentRevoked: () => {
-    void disconnect().then(clearPersonalSessions).catch(reportStorageFailure);
+    void disconnect({ revokeConsent: true }).catch(reportStorageFailure);
   },
 });
 
 async function connect({ resume = false } = {}) {
-  if (session || closed) return;
+  if (session || stopping || closed) return;
   const origins = permissionPatterns(LINE_PERSONAL_ORIGINS);
   const granted = resume
     ? await chrome.permissions.contains({ origins })
@@ -498,10 +517,22 @@ async function connect({ resume = false } = {}) {
       if (!resume) report("This account already has a connection tab open.", true);
       return;
     }
-    if (closed || !await requireConsent()) return;
+    if (closed || stopping || !await requireConsent()) return;
     const storage = await personalSessionStorage(scope);
-    if (resume && !await storage.get("authToken")) return;
-    if (closed || !await requireConsent()) return;
+    if (resume) {
+      const paused = await storage.get("paused");
+      const hasSavedAccount = paused || Boolean(await storage.get("authToken")) || Boolean(await storage.get("syncRevisions"));
+      if (hasSavedAccount) ui["delete-account"].hidden = false;
+      if (paused) {
+        ui.connect.textContent = "Reconnect LINE";
+        report("Disconnected. Reconnect to continue from the last polling checkpoint.");
+        return;
+      }
+      if (!await storage.get("authToken")) return;
+    }
+    if (closed || stopping || !await requireConsent()) return;
+    if (!resume && await storage.get("paused")) await storage.delete("paused");
+    if (closed || stopping) return;
 
     const value = {
       controller: new AbortController(),
@@ -521,6 +552,10 @@ async function connect({ resume = false } = {}) {
 
 ui.connect.addEventListener("click", () => { void connect().catch(reportStorageFailure); });
 ui.disconnect.addEventListener("click", () => { void disconnect().catch(reportStorageFailure); });
+ui["delete-account"].addEventListener("click", () => {
+  if (!window.confirm("Delete this LINE account from this browser? Its saved sign-in and polling checkpoint will be removed.")) return;
+  void disconnect({ erase: true }).catch(reportStorageFailure);
+});
 ui.copy.addEventListener("click", () => { if (session?.base?.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
 window.addEventListener("beforeunload", (event) => {
   if (!active(session)) return;
