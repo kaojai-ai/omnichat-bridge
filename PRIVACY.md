@@ -55,8 +55,10 @@ access, and privacy practices.
 
 ## What the extension does not collect
 
-The extension does not collect or transfer provider passwords, cookies, login
-tokens, or browser credentials. It does not separately collect browsing
+The extension does not collect provider passwords or browser cookies. LINE
+Personal uses its sign-in token and encryption keys locally to communicate with
+LINE. The extension does not send those credentials to configured sync
+destinations or include them in logs or exports. It does not separately collect browsing
 history, location, payment, or health records; chat content may itself contain
 information users share in conversations. It does not sell user data, use it for advertising, or use
 it for creditworthiness or lending decisions.
@@ -65,6 +67,10 @@ it for creditworthiness or lending decisions.
 
 The extension stores its configuration, a small temporary delivery queue, and
 operational logs in Chrome's local extension storage on the user's device.
+LINE Personal sign-in data stays in the extension's database in the Chrome
+profile so the connection page can resume after a browser restart. Disconnecting
+LINE clears that session. Erasing local data or withdrawing consent clears all
+saved LINE Personal sessions.
 Operational logs expire after 48 hours. Logs and their optional upload outbox
 have a combined budget of up to 4 MiB, reduced further when other extension data
 uses Chrome storage. The extension reserves 1 MiB of Chrome's quota for other
