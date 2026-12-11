@@ -4,7 +4,7 @@ import { initializeConnectionPage } from "./lib/connection-page.js";
 import { BaseClient } from "@evex-dev/linejs/base";
 import QRCode from "qrcode";
 import { createBrowserFetch } from "./lib/line-personal-fetch.js";
-import { personalSessionStorage } from "./lib/line-personal-storage.js";
+import { clearPersonalSessions, personalSessionStorage } from "./lib/line-personal-storage.js";
 import { personalMessage } from "./lib/line-personal-message.js";
 import { uploadPersonalMedia } from "./lib/line-personal-media.js";
 import { OMNICHAT_MEDIA_LIMITS } from "./lib/omnichat-media-upload.js";
@@ -196,7 +196,7 @@ async function poll(value) {
       if (!value.bootstrapRequested && !await value.storage.get("bootstrapDone")) {
         value.bootstrapRequested = true;
         void chrome.runtime.sendMessage({ type: "sync_account", provider: "line_personal", provider_account_id: value.base.profile.mid, tab_id: tab.id })
-          .then((result) => result?.ok && value.storage.set("bootstrapDone", true))
+          .then((result) => result?.ok && active(value) && value.storage.set("bootstrapDone", true))
           .catch(() => {
             if (active(value) && value.ready) report("Connected. Recent history is unavailable; use Sync messages to retry.", true);
           });
@@ -398,7 +398,7 @@ async function start(value) {
     ui.account.hidden = false; ui.name.textContent = profile.displayName || "LINE Personal"; ui.id.textContent = profile.mid;
     stage = "configuration";
     const isConfigured = Boolean(await configured(value));
-    if (!isConfigured || !value.recovering) {
+    if (!isConfigured || !value.recovering || value.lastSuccessfulSyncAt === null) {
       report(isConfigured ? "Connected. Incoming messages and replies use your configured server." : "Connected locally. Copy this account ID into your LINE Personal configuration to enable forwarding.", false, isConfigured);
     }
     stage = "account registration";
@@ -457,40 +457,70 @@ async function runConnection(value) {
 async function disconnect() {
   const value = session;
   session = null; value?.controller.abort();
-  await value?.storage?.clear(); receipts.clear();
+  if (value?.storage) await value.storage.clear();
+  else {
+    await navigator.locks.request(`omnichat-line-personal:${scope}`, async () => {
+      await (await personalSessionStorage(scope)).clear();
+    });
+  }
+  receipts.clear();
   ui.account.hidden = true; ui.authorization.hidden = true; ui.pin.textContent = "";
   ui.connect.hidden = false; ui.connect.disabled = false; ui.disconnect.hidden = true;
   ui.connect.textContent = "Connect LINE";
   report("Disconnected. Local session removed."); changed();
 }
 
-const requireConsent = await initializeConnectionPage({ onConsentRevoked: () => { void disconnect(); } });
+function reportStorageFailure(error) {
+  logConnectionFailure("storage", error);
+  report("Could not access the saved LINE session. Try again.", true);
+}
 
-ui.connect.addEventListener("click", async () => {
-  if (session) return;
-  // The connection button is shown only after consent. Request optional LINE
-  // access directly in the click handler, before consent/storage checks await.
-  try {
-    const granted = await requestLinePersonalAccess();
-    if (!granted) { report("Allow LINE access to connect this account.", true); return; }
-    if (!await requireConsent()) return;
-  } catch {
-    report("Could not request LINE access. Click Connect to try again.", true); return;
-  }
-  ui.connect.disabled = true; ui.connect.hidden = true; ui.disconnect.hidden = false;
-  const value = { controller: new AbortController(), ready: false, lastSuccess: 0, lastSuccessfulSyncAt: null };
-  session = value; report("Approve the connection in LINE on your phone.");
-  void navigator.locks.request(`omnichat-line-personal:${scope}`, { ifAvailable: true }, async (lock) => {
-    if (!lock) { session = null; ui.connect.hidden = false; ui.connect.disabled = false; report("This account already has a connection tab open.", true); return; }
-    await runConnection(value);
-  }).catch(() => {
-    value.controller.abort();
-    if (session === value) session = null;
-    ui.connect.hidden = false; ui.connect.disabled = false; ui.disconnect.hidden = true;
-    report("The connection could not be started.", true);
-  });
+const requireConsent = await initializeConnectionPage({
+  onConsentRevoked: () => {
+    void disconnect().then(clearPersonalSessions).catch(reportStorageFailure);
+  },
 });
-ui.disconnect.addEventListener("click", disconnect);
+
+async function connect({ resume = false } = {}) {
+  if (session || closed) return;
+  const origins = permissionPatterns(LINE_PERSONAL_ORIGINS);
+  const granted = resume
+    ? await chrome.permissions.contains({ origins })
+    : await requestLinePersonalAccess();
+  if (!granted) {
+    if (!resume) report("Allow LINE access to connect this account.", true);
+    return;
+  }
+  if (!await requireConsent() || session || closed) return;
+
+  await navigator.locks.request(`omnichat-line-personal:${scope}`, { ifAvailable: true }, async (lock) => {
+    if (!lock) {
+      if (!resume) report("This account already has a connection tab open.", true);
+      return;
+    }
+    if (closed || !await requireConsent()) return;
+    const storage = await personalSessionStorage(scope);
+    if (resume && !await storage.get("authToken")) return;
+    if (closed || !await requireConsent()) return;
+
+    const value = {
+      controller: new AbortController(),
+      storage,
+      recovering: resume,
+      ready: false,
+      lastSuccess: 0,
+      lastSuccessfulSyncAt: null,
+    };
+    session = value;
+    ui.connect.hidden = true;
+    ui.disconnect.hidden = false;
+    report(resume ? "Restoring LINE sign-in…" : "Connecting to LINE…", false, false, true);
+    await runConnection(value);
+  });
+}
+
+ui.connect.addEventListener("click", () => { void connect().catch(reportStorageFailure); });
+ui.disconnect.addEventListener("click", () => { void disconnect().catch(reportStorageFailure); });
 ui.copy.addEventListener("click", () => { if (session?.base?.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
 window.addEventListener("beforeunload", (event) => {
   if (!active(session)) return;
@@ -500,3 +530,4 @@ window.addEventListener("beforeunload", (event) => {
 window.addEventListener("pagehide", () => { closed = true; session?.controller.abort(); });
 setInterval(changed, 20_000);
 connectPort();
+void connect({ resume: true }).catch(reportStorageFailure);

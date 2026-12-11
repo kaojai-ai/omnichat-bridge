@@ -1,3 +1,4 @@
+import { clearPersonalSessions } from "./lib/line-personal-storage.js";
 import { shopeeRouteKey, pruneShopeeRoutes, readShopeeRoute, isShopeeRouteFresh } from "./lib/shopee-route-cache.js";
 import { createPollingOwner } from "./lib/polling-owner.js";
 import { createAccountSyncCoordinator } from "./lib/sync-coordinator.js";
@@ -1214,6 +1215,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       await chrome.alarms.clear(LOG_UPLOAD_ALARM);
       await chrome.storage.local.clear();
       await chrome.storage.session?.clear();
+      await clearPersonalSessions();
     }))).then(
       () => respond({ ok: true }),
       () => respond({ ok: false, error: "Could not erase local extension data." }),

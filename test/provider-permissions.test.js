@@ -69,10 +69,10 @@ for (const outcome of ["declined", "granted", "rejected", "thrown"]) {
 
 for (const granted of [false, true]) {
   test(`LINE Connect requests access before awaiting consent; grant=${granted}`, async () => {
-    let click, requested = false, starts = 0;
-    const scope = vm.createContext({ session: null, AbortController, Date, scope: "setup",
+    let requested = false, starts = 0;
+    const scope = vm.createContext({ session: null, AbortController, Date, scope: "setup", closed: false,
       LINE_PERSONAL_ORIGINS, permissionPatterns,
-      ui: { connect: { addEventListener: (_event, handler) => { click = handler; } }, disconnect: {} },
+      ui: { connect: {}, disconnect: {} },
       chrome: { permissions: { request: ({ origins }) => {
         requested = true;
         assert.deepEqual(Array.from(origins), ["https://legy.line-apps.com/*", "https://obs.line-apps.com/*"]);
@@ -80,11 +80,12 @@ for (const granted of [false, true]) {
       } } },
       requireConsent: async () => { assert.equal(requested, true); return true; }, report() {}, changed() {},
       navigator: { locks: { request: async (_key, _options, callback) => callback({}) } },
-      start: async () => { starts++; },
+      personalSessionStorage: async () => ({}),
+      runConnection: async () => { starts++; },
     });
     vm.runInContext(personal.slice(personal.indexOf("function requestLinePersonalAccess"), personal.indexOf("function waitForReconnect")), scope);
-    vm.runInContext(personal.slice(personal.indexOf('ui.connect.addEventListener("click"'), personal.indexOf('ui.disconnect.addEventListener')), scope);
-    const task = click();
+    vm.runInContext(personal.slice(personal.indexOf("async function connect({"), personal.indexOf('ui.connect.addEventListener("click"')), scope);
+    const task = scope.connect();
     assert.equal(requested, true);
     await task;
     assert.equal(starts, granted ? 1 : 0);
@@ -92,6 +93,36 @@ for (const granted of [false, true]) {
   });
 }
 
+
+for (const [consent, permission, token] of [
+  [true, true, "saved-fixture"],
+  [true, true, undefined],
+  [false, true, "saved-fixture"],
+  [true, false, "saved-fixture"],
+]) {
+  test(`LINE startup only resumes with consent, permission and a saved token (${consent}/${permission}/${Boolean(token)})`, async () => {
+    const storage = { get: async () => token };
+    let started;
+    const context = vm.createContext({
+      session: null, closed: false, scope: "setup", AbortController,
+      LINE_PERSONAL_ORIGINS, permissionPatterns,
+      chrome: { permissions: { contains: async () => permission } },
+      requireConsent: async () => consent,
+      personalSessionStorage: async () => storage,
+      navigator: { locks: { request: async (_key, _options, callback) => callback({}) } },
+      ui: { connect: {}, disconnect: {} },
+      report() {},
+      runConnection: async (value) => { started = value; },
+    });
+    vm.runInContext(personal.slice(personal.indexOf("async function connect({"), personal.indexOf('ui.connect.addEventListener("click"')), context);
+    await context.connect({ resume: true });
+    assert.equal(Boolean(started), Boolean(consent && permission && token));
+    if (started) {
+      assert.equal(started.storage, storage);
+      assert.equal(started.recovering, true);
+    }
+  });
+}
 
 test("LINE Personal server permission scope excludes LINE transport hosts", () => {
   const origins = accountOrigins({ accounts: [{ provider: "line_personal", events_url: "https://bridge.example/events" }] });
