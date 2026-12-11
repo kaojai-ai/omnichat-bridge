@@ -70,9 +70,9 @@ for (const outcome of ["declined", "granted", "rejected", "thrown"]) {
 for (const granted of [false, true]) {
   test(`LINE Connect requests access before awaiting consent; grant=${granted}`, async () => {
     let requested = false, starts = 0;
-    const scope = vm.createContext({ session: null, AbortController, Date, scope: "setup", closed: false,
+    const scope = vm.createContext({ session: null, AbortController, Date, scope: "setup", closed: false, stopping: false,
       LINE_PERSONAL_ORIGINS, permissionPatterns,
-      ui: { connect: {}, disconnect: {} },
+      ui: { connect: {}, disconnect: {}, "delete-account": {} },
       chrome: { permissions: { request: ({ origins }) => {
         requested = true;
         assert.deepEqual(Array.from(origins), ["https://legy.line-apps.com/*", "https://obs.line-apps.com/*"]);
@@ -80,7 +80,7 @@ for (const granted of [false, true]) {
       } } },
       requireConsent: async () => { assert.equal(requested, true); return true; }, report() {}, changed() {},
       navigator: { locks: { request: async (_key, _options, callback) => callback({}) } },
-      personalSessionStorage: async () => ({}),
+      personalSessionStorage: async () => ({ get: async () => undefined }),
       runConnection: async () => { starts++; },
     });
     vm.runInContext(personal.slice(personal.indexOf("function requestLinePersonalAccess"), personal.indexOf("function waitForReconnect")), scope);
@@ -94,29 +94,30 @@ for (const granted of [false, true]) {
 }
 
 
-for (const [consent, permission, token] of [
+for (const [consent, permission, token, paused] of [
   [true, true, "saved-fixture"],
   [true, true, undefined],
   [false, true, "saved-fixture"],
   [true, false, "saved-fixture"],
+  [true, true, "saved-fixture", true],
 ]) {
-  test(`LINE startup only resumes with consent, permission and a saved token (${consent}/${permission}/${Boolean(token)})`, async () => {
-    const storage = { get: async () => token };
+  test(`LINE startup only resumes with consent, permission and a saved token (${consent}/${permission}/${Boolean(token)}/${Boolean(paused)})`, async () => {
+    const storage = { get: async (key) => ({ authToken: token, paused })[key] };
     let started;
     const context = vm.createContext({
-      session: null, closed: false, scope: "setup", AbortController,
+      session: null, closed: false, stopping: false, scope: "setup", AbortController,
       LINE_PERSONAL_ORIGINS, permissionPatterns,
       chrome: { permissions: { contains: async () => permission } },
       requireConsent: async () => consent,
       personalSessionStorage: async () => storage,
       navigator: { locks: { request: async (_key, _options, callback) => callback({}) } },
-      ui: { connect: {}, disconnect: {} },
+      ui: { connect: {}, disconnect: {}, "delete-account": {} },
       report() {},
       runConnection: async (value) => { started = value; },
     });
     vm.runInContext(personal.slice(personal.indexOf("async function connect({"), personal.indexOf('ui.connect.addEventListener("click"')), context);
     await context.connect({ resume: true });
-    assert.equal(Boolean(started), Boolean(consent && permission && token));
+    assert.equal(Boolean(started), Boolean(consent && permission && token && !paused));
     if (started) {
       assert.equal(started.storage, storage);
       assert.equal(started.recovering, true);
@@ -127,4 +128,35 @@ for (const [consent, permission, token] of [
 test("LINE Personal server permission scope excludes LINE transport hosts", () => {
   const origins = accountOrigins({ accounts: [{ provider: "line_personal", events_url: "https://bridge.example/events" }] });
   assert.deepEqual(origins, ["https://bridge.example/events"]);
+});
+
+test("Disconnect preserves the LINE checkpoint and deletion clears the current account", async () => {
+  const storageByScope = new Map([
+    ["current", { authToken: "saved-fixture", syncRevisions: { revision: 42 } }],
+    ["other", { syncRevisions: { revision: 7 } }],
+  ]);
+  const controller = new AbortController();
+  const ui = { account: {}, authorization: {}, pin: {}, connect: {}, disconnect: {}, "delete-account": {} };
+  const context = vm.createContext({
+    session: { controller }, stopping: false, scope: "current", ui,
+    changed() {}, report() {}, receipts: new Map(),
+    navigator: { locks: { request: async (_key, callback) => callback() } },
+    personalSessionStorage: async (scope) => ({
+      set: async (key, value) => { storageByScope.get(scope)[key] = value; },
+      clear: async () => { storageByScope.set(scope, {}); },
+    }),
+  });
+  vm.runInContext(personal.slice(personal.indexOf("async function disconnect("), personal.indexOf("function reportStorageFailure(")), context);
+
+  await context.disconnect();
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(storageByScope.get("current"), {
+    authToken: "saved-fixture", syncRevisions: { revision: 42 }, paused: true,
+  });
+  assert.equal(ui["delete-account"].hidden, false);
+
+  await context.disconnect({ erase: true });
+  assert.deepEqual(storageByScope.get("current"), {});
+  assert.deepEqual(storageByScope.get("other"), { syncRevisions: { revision: 7 } });
+  assert.equal(ui["delete-account"].hidden, true);
 });

@@ -60,12 +60,13 @@ envelope, which began returning 404 on 18 November 2026
 ([upstream incident](https://github.com/evex-dev/linejs/issues/280)). TLS and
 message E2EE remain enabled. Scoped history/profile/reply clients retain this
 transport setting. A temporary HTTP 404/5xx, network or timeout failure retains
-session credentials for another Connect attempt; invalid keys, explicit
-Disconnect and account mismatch still clear the local session.
+session credentials for another Connect attempt. Disconnect stops polling and
+keeps the saved sign-in and polling checkpoint for Reconnect LINE. Delete local
+account clears both from this browser after confirmation.
 
 Keep Chrome, the connection tab and the computer running. Login credentials and
-encryption keys stay in trusted Chrome session storage; restarting Chrome or
-updating/reloading the extension requires reconnecting. Configuration exports
+encryption keys stay in storage private to the Chrome extension. Chrome can
+restore a saved sign-in when the connection page reopens. Configuration exports
 contain the bridge signing secret, never LINE login credentials.
 
 This MVP sends and receives text through the existing signed incoming queue,
