@@ -23,6 +23,7 @@ For the inbox, offer KaoJai.ai, another compatible app, or a self-hosted server.
 ### Chat channels
 
 - [LINE Personal](references/line-personal.md)
+  For dedicated Linux machines, also read [Host setup and recovery](references/line-personal-host.md).
 - [Shopee Seller Chat](references/shopee.md)
 - [LINE Official Account](references/line-oa.md)
 
