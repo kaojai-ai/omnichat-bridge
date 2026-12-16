@@ -113,7 +113,6 @@ let storedDeviceName = "";
 let unattendedRecovery = false;
 let viewingPrivacy = false;
 let activeProviderAdapter = null;
-let activeProviderSurface = null;
 let isProviderChatTab = false;
 let language = defaultLanguage();
 
@@ -174,7 +173,7 @@ const TRANSLATIONS = {
     shop_conflict: "Shopee tabs report different shops. Close tabs for other shops, then retry.",
     wrong_shop: "Check that you are signed in to the configured Shopee shop, then retry.",
     serverAccessNeeded: "Approve site access using Save configuration or Sync.",
-    failed: "FAILED", syncFailed: "Sync failed", detectingShop: "Detecting account…", waitingForShop: "WAITING FOR ACCOUNT", configurationMissing: "No configuration is saved for this provider.", shopUnknown: "Cannot detect the signed-in shop. Open its Shopee chat and retry.", ready: "READY", syncing: "SYNCING", connected: "CONNECTED", offline: "OFFLINE", needConfig: "NEED CONFIG", leader: "LEADER", standby: "STANDBY", noLeader: "NOT READY", pending: (count) => `${count} pending`, discard: "Discard", openLogs: "Open Logs", openWebchat: "Open Webchat mini", retry: "Retry now", unattendedRecovery: "Recover provider tabs automatically", openingWebchat: "Opening Webchat mini…", checking: "Checking messages…", webchatOpened: "Webchat mini opened.", syncCancelled: "Sync cancelled.", noSyncInProgress: "No sync in progress.", cancelling: "Cancelling…", cancellingSync: "Cancelling sync…", unattendedEnabled: "Unattended recovery enabled.", unattendedDisabled: "Unattended recovery disabled.",
+    failed: "FAILED", syncFailed: "Sync failed", detectingShop: "Detecting account…", waitingForShop: "WAITING FOR ACCOUNT", configurationMissing: "No configuration is saved for this provider.", shopUnknown: "Cannot detect the signed-in shop. Open its Shopee chat and retry.", ready: "READY", syncing: "SYNCING", connected: "CONNECTED", offline: "OFFLINE", needConfig: "NEED CONFIG", leader: "LEADER", standby: "STANDBY", noLeader: "NOT READY", pending: (count) => `${count} pending`, discard: "Discard", openLogs: "Open Logs", retry: "Retry now", unattendedRecovery: "Recover provider tabs automatically", checking: "Checking messages…", syncCancelled: "Sync cancelled.", noSyncInProgress: "No sync in progress.", cancelling: "Cancelling…", cancellingSync: "Cancelling sync…", unattendedEnabled: "Unattended recovery enabled.", unattendedDisabled: "Unattended recovery disabled.",
     loadFailed: "Could not load extension data. Close and reopen the popup.", loadingLogs: "Loading logs…", logsLoadFailed: "Could not load logs.", allCaughtUp: "All caught up.", sent: (count) => `Sent ${count} message${count === 1 ? "" : "s"}.`, messagesPending: (count) => `${count} message${count === 1 ? "" : "s"} pending.`, lastSynced: (value) => `Last synced ${value}`, noLogsMatch: "No logs match this level.", noLogsRecorded: "No logs recorded yet.", copied: "Copied", couldNotCopy: "Could not copy", copyId: (label) => `Copy ${label} ID`, openProviderChat: "Open a supported provider chat to detect your accounts.", openShopeeChat: "Open Webchat mini to detect your Shopee accounts.",
   },
   th: {
@@ -199,7 +198,7 @@ const TRANSLATIONS = {
     shop_conflict: "พบหลายบัญชี Shopee กรุณาปิดแท็บของร้านอื่นแล้วลองใหม่",
     wrong_shop: "กรุณาตรวจสอบว่าเข้าสู่ระบบ Shopee ด้วยร้านที่ตั้งค่าไว้ แล้วลองใหม่",
     serverAccessNeeded: "อนุญาตการเข้าถึงเว็บไซต์ผ่านปุ่มบันทึกการตั้งค่าหรือซิงค์",
-    failed: "ไม่สำเร็จ", syncFailed: "ซิงค์ไม่สำเร็จ", detectingShop: "กำลังตรวจหาบัญชี…", waitingForShop: "รอบัญชี", configurationMissing: "ยังไม่มีการตั้งค่าสำหรับผู้ให้บริการนี้", shopUnknown: "ยังตรวจไม่พบร้านค้าที่เข้าสู่ระบบ เปิดแชต Shopee แล้วลองอีกครั้ง", ready: "พร้อม", syncing: "กำลังซิงค์", connected: "เชื่อมต่อแล้ว", offline: "ออฟไลน์", needConfig: "ต้องตั้งค่า", leader: "ตัวหลัก", standby: "รอ", noLeader: "ยังไม่พร้อม", pending: (count) => `รอดำเนินการ ${count} รายการ`, discard: "ละทิ้ง", openLogs: "เปิด Logs", openWebchat: "เปิด Webchat mini", retry: "ลองใหม่", unattendedRecovery: "กู้คืนแท็บผู้ให้บริการอัตโนมัติ", openingWebchat: "กำลังเปิด Webchat mini…", checking: "กำลังตรวจหาข้อความที่พลาด…", webchatOpened: "เปิด Webchat mini แล้ว", syncCancelled: "ยกเลิกการซิงค์แล้ว", noSyncInProgress: "ไม่มีการซิงค์ที่กำลังทำงาน", cancelling: "กำลังยกเลิก…", cancellingSync: "กำลังยกเลิกการซิงค์…", unattendedEnabled: "เปิดการกู้คืนอัตโนมัติแล้ว", unattendedDisabled: "ปิดการกู้คืนอัตโนมัติแล้ว", loadFailed: "โหลดข้อมูลส่วนขยายไม่สำเร็จ กรุณาปิดแล้วเปิดป๊อปอัปใหม่", loadingLogs: "กำลังโหลด Logs…", logsLoadFailed: "โหลด Logs ไม่สำเร็จ", allCaughtUp: "ซิงค์ครบแล้ว", sent: (count) => `ส่งแล้ว ${count} ข้อความ`, messagesPending: (count) => `มีข้อความรอดำเนินการ ${count} รายการ`, lastSynced: (value) => `ซิงค์ล่าสุด ${value}`, noLogsMatch: "ไม่มี Logs ที่ตรงกับระดับนี้", noLogsRecorded: "ยังไม่มี Logs", copied: "คัดลอกแล้ว", couldNotCopy: "คัดลอกไม่ได้", copyId: (label) => `คัดลอก ID ${label}`, openProviderChat: "เปิดแชตของผู้ให้บริการที่รองรับเพื่อค้นหาบัญชี", openShopeeChat: "เปิด Webchat mini เพื่อค้นหาบัญชี Shopee", thisBrowser: "เบราว์เซอร์นี้", upToDate: "เป็นเวอร์ชันล่าสุด", updateNow: "อัปเดตตอนนี้", updatingExtension: "กำลังอัปเดต…",
+    failed: "ไม่สำเร็จ", syncFailed: "ซิงค์ไม่สำเร็จ", detectingShop: "กำลังตรวจหาบัญชี…", waitingForShop: "รอบัญชี", configurationMissing: "ยังไม่มีการตั้งค่าสำหรับผู้ให้บริการนี้", shopUnknown: "ยังตรวจไม่พบร้านค้าที่เข้าสู่ระบบ เปิดแชต Shopee แล้วลองอีกครั้ง", ready: "พร้อม", syncing: "กำลังซิงค์", connected: "เชื่อมต่อแล้ว", offline: "ออฟไลน์", needConfig: "ต้องตั้งค่า", leader: "ตัวหลัก", standby: "รอ", noLeader: "ยังไม่พร้อม", pending: (count) => `รอดำเนินการ ${count} รายการ`, discard: "ละทิ้ง", openLogs: "เปิด Logs", retry: "ลองใหม่", unattendedRecovery: "กู้คืนแท็บผู้ให้บริการอัตโนมัติ", checking: "กำลังตรวจหาข้อความที่พลาด…", syncCancelled: "ยกเลิกการซิงค์แล้ว", noSyncInProgress: "ไม่มีการซิงค์ที่กำลังทำงาน", cancelling: "กำลังยกเลิก…", cancellingSync: "กำลังยกเลิกการซิงค์…", unattendedEnabled: "เปิดการกู้คืนอัตโนมัติแล้ว", unattendedDisabled: "ปิดการกู้คืนอัตโนมัติแล้ว", loadFailed: "โหลดข้อมูลส่วนขยายไม่สำเร็จ กรุณาปิดแล้วเปิดป๊อปอัปใหม่", loadingLogs: "กำลังโหลด Logs…", logsLoadFailed: "โหลด Logs ไม่สำเร็จ", allCaughtUp: "ซิงค์ครบแล้ว", sent: (count) => `ส่งแล้ว ${count} ข้อความ`, messagesPending: (count) => `มีข้อความรอดำเนินการ ${count} รายการ`, lastSynced: (value) => `ซิงค์ล่าสุด ${value}`, noLogsMatch: "ไม่มี Logs ที่ตรงกับระดับนี้", noLogsRecorded: "ยังไม่มี Logs", copied: "คัดลอกแล้ว", couldNotCopy: "คัดลอกไม่ได้", copyId: (label) => `คัดลอก ID ${label}`, openProviderChat: "เปิดแชตของผู้ให้บริการที่รองรับเพื่อค้นหาบัญชี", openShopeeChat: "เปิด Webchat mini เพื่อค้นหาบัญชี Shopee", thisBrowser: "เบราว์เซอร์นี้", upToDate: "เป็นเวอร์ชันล่าสุด", updateNow: "อัปเดตตอนนี้", updatingExtension: "กำลังอัปเดต…",
   },
 };
 
@@ -489,6 +488,10 @@ function accountRowStatus(account) {
     || live?.receive_reason_code === "provider_access_denied") {
     return { label: t("accountAccessDenied"), state: "error", hint: t("accountAccessDeniedHint"), action: "logs", accessDenied: true };
   }
+  if (account.provider === "shopee" && syncState?.sync_blocker && !pendingAction && !retryingAccounts.has(key)
+    && pageAccounts.some(item => accountConfigKey(item) === key)) {
+    return { label: t("syncFailed"), state: "error", hint: t(syncState.sync_blocker), action: "logs" };
+  }
   const session = sessionConnectionStatus(live);
   if (session) return accountCapabilityStatus(live, t) || session;
   if (account.provider === "shopee" && !accountIsActiveHere(account)) {
@@ -510,9 +513,7 @@ function accountRowStatus(account) {
 
 function syncFailure(result, account) {
   if (!result?.reason_code || account?.provider !== "shopee") return result?.error || "Sync failed.";
-  const message = t(result.reason_code);
-  accountRetryErrors.set(accountConfigKey(account), { message, at: Date.now() });
-  return message;
+  return t(result.reason_code);
 }
 
 async function retryAccount(account) {
@@ -948,15 +949,13 @@ function renderDashboard(message = "", isError = false) {
   const endpointFailure = configuredStates
     .filter((item) => item.live?.endpoint_not_found && item.live.socket !== "connected")
     .map((item) => accountConnectionStatus(item.live).hint)[0];
-  const latestFailure = endpointFailure
+  const shop = activeProviderAdapter?.id === "shopee" && currentTabSyncAccounts(storedConfig, pageAccounts, "shopee")[0];
+  const blocker = shop && readAccountState(storedStatus, accountConfigKey(shop), {})?.sync_blocker;
+  const latestFailure = (blocker && t(blocker)) || endpointFailure
     || statusFailure
     || (pendingTotal ? latestLoggedDeliveryFailure?.details.error_message : "")
     || "";
   const anyError = Boolean(latestFailure);
-  const sellerCentreChatClosed = activeProviderSurface === "seller-centre"
-    && configuredStates.some((item) => (
-      item.account.provider === "shopee" && item.live?.provider_chat_open === false
-    ));
   const progressAccount = activeSyncAccount({ ...storedConfig, accounts: storedConfig.accounts.filter((account) => account.provider === activeProviderAdapter?.id) }, selectedAccounts, storedStatus, pendingStates);
   const latestResult = configuredStates
     .map((item) => item.syncState?.last_result)
@@ -998,7 +997,7 @@ function renderDashboard(message = "", isError = false) {
     }
     setStatusAppearance(isError ? "error" : "neutral", !isError && Boolean(pendingAction || detectingAccount));
     status.textContent = message || (pendingAction ? t(pendingAction)
-      : inactiveShopee ? inactiveShopHint(inactiveShopee.live) : t(discovery.hint));
+      : blocker ? t(blocker) : inactiveShopee ? inactiveShopHint(inactiveShopee.live) : t(discovery.hint));
     syncButton.disabled = detectingAccount || Boolean(pendingAction);
     syncButton.dataset.action = discovery.action;
     syncButton.textContent = t(discovery.action === "configure" ? "configure" : "sync");
@@ -1011,10 +1010,8 @@ function renderDashboard(message = "", isError = false) {
 
   status.classList.toggle("error", isError);
   syncButton.disabled = Boolean(pendingAction);
-  syncButton.dataset.action = sellerCentreChatClosed ? "open_webchat_mini" : "sync";
-  syncButton.textContent = sellerCentreChatClosed
-    ? t("openWebchat")
-    : activeProviderAdapter?.id === "line_oa" ? t("sync")
+  syncButton.dataset.action = "sync";
+  syncButton.textContent = activeProviderAdapter?.id === "line_oa" ? t("sync")
     : anySyncing || anyPending || anyError || surfaceHint ? t("retry") : t("sync");
   syncButton.setAttribute("aria-label", syncButton.textContent);
   syncButton.title = "";
@@ -1337,7 +1334,6 @@ async function load() {
   popupTabId = activeTab?.id ?? null;
   activeProviderAdapter = providerAdapters.forPage(activeTab?.url);
   renderProviderSelector();
-  activeProviderSurface = activeProviderAdapter?.surfaceForUrl?.(activeTab?.url) ?? null;
   isProviderChatTab = Boolean(activeProviderAdapter?.matchesUrl(activeTab?.url));
   detectedAccounts = bestEffortAccounts(stored[STORAGE.detectedAccounts], activeTab?.url);
   viewingPrivacy = false;
@@ -1415,30 +1411,6 @@ syncButton.addEventListener("click", async () => {
       await activateProvider(activeProviderAdapter, storedConfig, chrome);
     } catch (error) {
       renderDashboard(error.message || "Could not open the provider tab. Try again.", true);
-    }
-    return;
-  }
-  if (syncButton.dataset.action === "open_webchat_mini") {
-    pendingAction = "openingWebchat";
-    syncButton.disabled = true;
-    progressArea.hidden = false;
-    status.classList.remove("error");
-    status.textContent = t("openingWebchat");
-    setStatusAppearance("neutral", true);
-    try {
-      const result = await chrome.tabs.sendMessage(popupTabId, {
-        type: "prepare_provider_v3",
-        provider: "shopee",
-        request_id: `popup-open:${crypto.randomUUID()}`,
-      });
-      if (!result?.ok) throw new Error(result?.error ?? "Could not open Webchat mini.");
-      await detectAccount();
-      await refreshStoredState();
-      pendingAction = "";
-      renderDashboard(t("webchatOpened"));
-    } catch (error) {
-      pendingAction = "";
-      renderDashboard(error.message, true);
     }
     return;
   }

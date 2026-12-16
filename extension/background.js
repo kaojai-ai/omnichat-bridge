@@ -3646,22 +3646,38 @@ function shopeeSyncBlocker(status) {
   return "tab_unready";
 }
 
+async function syncTabCandidates(context, source) {
+  const { adapter, account } = context;
+  const peers = (await providerChatTabs(adapter))
+    .filter(tab => tab.id !== source.id && providerAccountMatchesTab(adapter, account, tab));
+  return [source, ...orderProviderTabs(adapter, peers)];
+}
+
 // A single wait budget for the whole shop. Never combine evidence across tabs.
-async function waitForShopeeSyncTab(context, candidates, signal) {
+async function waitForShopeeSyncTab(context, source, signal) {
+  let preparationStarted = false;
   const deadline = Date.now() + 15_000;
   const accountId = context.account.provider_account_id;
   let reason = "tab_unready";
   while (Date.now() < deadline) {
     throwIfSyncCancelled(signal);
+    const candidates = await syncTabCandidates(context, source);
     const statuses = await Promise.all(candidates.map(providerTabStatus));
     throwIfSyncCancelled(signal);
     if (statuses.some(status => status?.current_provider_account_id && status.current_provider_account_id !== accountId)) {
       throw shopeeSyncError("shop_conflict", "Check the signed-in shops before syncing.");
     }
     const matching = statuses.filter(status => status?.current_provider_account_id === accountId);
-    if (matching.some(status => canSyncTab(status, context))) return;
+    if (matching.some(status => canSyncTab(status, context))) return candidates;
     reason = matching.length ? shopeeSyncBlocker(matching[0]) : "tab_unready";
-    if (matching.length && matching.every(status => shopeeSyncBlocker(status) === "chat_closed")) break;
+    // Only open the verified source panel. Keep checking peers while it initializes.
+    if (!preparationStarted && statuses[0]?.current_provider_account_id === accountId
+      && shopeeSyncBlocker(statuses[0]) === "chat_closed") {
+      preparationStarted = true;
+      void prepareProviderTab(source, context.adapter, signal).catch(error => {
+        if (!signal?.aborted) return recordUnexpected("shopee_sync_preparation", error, { provider: "shopee", tab_id: source.id });
+      });
+    }
     await new Promise(resolve => setTimeout(resolve, Math.min(750, Math.max(0, deadline - Date.now()))));
   }
   throwIfSyncCancelled(signal);
@@ -3691,16 +3707,15 @@ async function manualSyncTab(context, sourceTabId, { shared_session = false, ver
   const currentSource = await providerChatTabById(adapter, sourceTabId);
   if (!currentSource || sourceContext !== providerTabContext(currentSource, adapter.id)) throw syncCancelledError();
   await syncTabPolicy(context, signal);
-  const candidates = [source, ...orderProviderTabs(adapter, (await providerChatTabs(adapter))
-    .filter(tab => tab.id !== sourceTabId && providerAccountMatchesTab(adapter, context.account, tab)))];
+  const candidates = await syncTabCandidates(context, source);
   const ready = await selectSyncTab(context, candidates, source, shared_session, signal);
   if (ready) return ready;
   if (adapter.id !== "shopee") throw new Error("Open this account's chat, then try Sync.");
 
-  await waitForShopeeSyncTab(context, candidates, signal);
+  const refreshed = await waitForShopeeSyncTab(context, source, signal);
   if (sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
   // A status probe is only a hint. Repeat the full identity and policy checks.
-  const recovered = await selectSyncTab(context, candidates, source, shared_session, signal);
+  const recovered = await selectSyncTab(context, refreshed, source, shared_session, signal);
   if (!recovered) throw shopeeSyncError("tab_unready", "Refresh Shopee and retry Sync.");
   return recovered;
 }
@@ -4005,10 +4020,11 @@ async function verifyProviderBridge(tabId, adapter, repair = true) {
   throw new Error(`${label} content bridge is not ready. Refresh the tab manually and try again.`);
 }
 
-async function prepareProviderTab(tab, adapter) {
+async function prepareProviderTab(tab, adapter, signal) {
   if (!tab?.id || adapter?.id !== "shopee") return { ok: true };
   if (adapter.surfaceForUrl?.(tab.url) !== "seller-centre") return { ok: true };
   await ensureProviderBridge(tab.id, adapter);
+  throwIfSyncCancelled(signal);
   const requestId = `prepare:${Date.now()}:${tab.id}`;
   const result = await sendProviderMessage(tab.id, {
     type: "prepare_provider_v3",
@@ -4020,7 +4036,7 @@ async function prepareProviderTab(tab, adapter) {
     timeoutMs: PROVIDER_PREPARATION_TIMEOUT_MS,
   });
   if (!result?.ok) {
-    throw new Error(result?.error || "Shopee Seller Centre could not be prepared for an outbound reply.");
+    throw new Error(result?.error || "Shopee Seller Centre chat could not be prepared.");
   }
   return result;
 }
@@ -4590,10 +4606,19 @@ function requestAccountSync(context, trigger, options = {}) {
     if (trigger !== "manual" && !hasServerInitialized(current)) return { skipped: "not_initialized" };
     let selected = context;
     if (Number.isInteger(options.tab_id)) {
-      const selection = trigger === "manual" && options.allow_tab_fallback === true
-        ? await manualSyncTab(context, options.tab_id, { shared_session: control.sharedSession,
-          verified_context: options.verified_context, signal })
-        : { tab: await exactProviderAccountTab(context, options.tab_id, { shared_session: control.sharedSession }) };
+      let selection;
+      try {
+        selection = trigger === "manual" && options.allow_tab_fallback === true
+          ? await manualSyncTab(context, options.tab_id, { shared_session: control.sharedSession,
+            verified_context: options.verified_context, signal })
+          : { tab: await exactProviderAccountTab(context, options.tab_id, { shared_session: control.sharedSession }) };
+      } catch (error) {
+        // The popup may close before preparation finishes. Save only the reason for this shop.
+        if (error?.syncReason && !signal.aborted) {
+          await updateScopedState(STORAGE.status, context.key, { sync_blocker: error.syncReason });
+        }
+        throw error;
+      }
       throwIfSyncCancelled(signal);
       const tab = selection.tab;
       control.lockedTabId = tab.id;
@@ -4731,6 +4756,7 @@ async function runAccountSync(trigger, control, context) {
     await updateScopedState(STORAGE.status, context.key, {
       state: "discovering",
       phase: "preparing",
+      sync_blocker: null,
       sync_attempt_id: null,
       caught_up: false,
       sync_error: null,
