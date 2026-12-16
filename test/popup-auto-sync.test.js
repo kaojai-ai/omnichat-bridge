@@ -55,6 +55,7 @@ for (const provider of ["shopee", "line_oa"]) {
     assert.equal(requests[1].tab_id, 7);
     assert.equal(requests[1].retry_access, false, "saving configuration cannot retry a denied account");
     if (provider === "shopee") {
+      assert.equal(requests[1].allow_tab_fallback, true);
       assert.equal(requests[1].provider, provider);
       assert.equal(requests[1].provider_account_id, "account");
     }

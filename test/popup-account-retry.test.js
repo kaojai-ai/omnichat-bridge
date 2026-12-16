@@ -27,6 +27,15 @@ function harness(result, granted = true) {
   return { context, account, requests, configs };
 }
 
+test("Shopee row retry uses the current tab and allows verified peers", async () => {
+  const { context, account, requests } = harness({ ok: true });
+  account.provider = "shopee";
+  Object.assign(context, { isProviderChatTab: true, activeProviderAdapter: { id: "shopee" }, popupTabId: 7 });
+  await context.retryAccount(account);
+  assert.equal(requests[0].tab_id, 7);
+  assert.equal(requests[0].allow_tab_fallback, true);
+});
+
 test("row retry targets only the failed LINE account and leaves other accounts untouched", async () => {
   const { context, account, requests, configs } = harness({ ok: true });
   const retry = context.retryAccount(account);

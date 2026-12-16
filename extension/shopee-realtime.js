@@ -350,7 +350,7 @@
   };
   const surfaceProfile = () => SURFACE_PROFILES[state.surface] ?? SURFACE_PROFILES[NEW_WEBCHAT_SURFACE];
   const isSellerCentreSurface = () => state.surface === SELLER_CENTRE_SURFACE;
-  const isListPath = (path) => surfaceProfile().listPaths.includes(path);
+  const isListPath = (path) => surfaceProfile().listPaths.includes(path.replace(/\/$/, ""));
   const isHistoryPath = (path) => surfaceProfile().historyPathPattern.test(path);
   const isSendPath = (path) => path === surfaceProfile().sendPath;
   const visibleElement = (element) => {
@@ -2377,7 +2377,9 @@
     const originalFetch = state.nativeFetch;
     observedFetch = async (input, init) => {
       if (!isBridgeActive()) return originalFetch(input, init);
-      const request = new Request(input, init);
+      // Constructing a Request from a POST Request transfers its body. Observe a
+      // copy so Shopee can still send the original conversation-list request.
+      const request = new Request(input instanceof Request && input.body ? input.clone() : input, init);
       const path = pathOf(request.url);
       const loginRequest = path === surfaceProfile().loginPath ? request.clone() : null;
       const requestSessionEpoch = state.routeSessionEpoch;

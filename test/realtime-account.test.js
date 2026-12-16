@@ -35,6 +35,26 @@ test("keeps the recovery account identity available to reconnect cleanup", () =>
   );
 });
 
+test("observing a list POST leaves Shopee and the recovery template with readable bodies", async () => {
+  const bridge = createBridge();
+  await bridge.detect();
+  const payload = { next_timestamp_nano: "123" };
+  await bridge.fetch("/webchat/api/v1.2/conversations", async request => {
+    assert.deepEqual(await request.json(), payload);
+    return Response.json([]);
+  }, payload);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(bridge.state.listTemplate.body)), payload);
+});
+
+test("a trailing slash is accepted only for the known conversation list route", async () => {
+  const bridge = createBridge();
+  await bridge.detect();
+  await bridge.fetch("/webchat/api/v1.2/conversations/other/", []);
+  assert.equal(bridge.state.listTemplate, null);
+  await bridge.fetch("/webchat/api/v1.2/conversations/", []);
+  assert.ok(bridge.state.listTemplate);
+});
+
 test("a late native list response cannot restore templates or routes from the previous shop", async () => {
   const bridge = createBridge();
   await bridge.detect();

@@ -121,3 +121,51 @@ test("shared LINE retry accepts another configured accessible account on the sam
   h.setStatus({ account_access_verified: true, accessible_account_ids: ["A"] });
   await assert.rejects(h.runtime.retryProviderAccount({ provider: "line_oa", provider_account_id: "B", tab_id: 42, shared_session: true }), /Open this LINE account/);
 });
+
+function sellerCentreSave() {
+  const h = fixture("shopee");
+  const tab = { id: 42, url: "https://seller.shopee.co.th/portal/orders" };
+  h.navigate(tab.url);
+  const adapter = h.contexts[0].adapter;
+  adapter.surfaceForUrl = url => url === tab.url ? "seller-centre" : null;
+  let now = 0;
+  let open = false;
+  const writes = [];
+  const status = () => ({ current_provider_account_id: "A", surface: "seller-centre",
+    chat_open: open, capabilities: { message_recovery: open } });
+  Object.assign(h.runtime, {
+    Date: { now: () => now }, setTimeout: (fn, delay) => { now += delay; fn(); },
+    providerAccountMatchesTab: () => true, providerChatTabs: async () => [tab],
+    orderProviderTabs: (_, tabs) => tabs, providerReadiness: async () => ({ eligible: open, generation: 3 }),
+    providerTabStatus: async () => status(), PROVIDER_PREPARATION_TIMEOUT_MS: 35000,
+    detectOpenProviderAccount: async () => ({ ok: true, accounts: [h.contexts[0].account] }),
+    readAccountState: () => ({}), updateScopedState: async (_, key, patch) => writes.push({ key, patch }),
+    sendProviderMessage: async (id, message) => {
+      h.calls.push({ id, message });
+      open = true;
+      return { ok: true };
+    },
+  });
+  vm.runInContext(section("async function prepareProviderTab(", "async function resetProviderRecovery("), h.runtime);
+  const save = () => h.runtime.retryProviderAccount({ provider: "shopee", provider_account_id: "A",
+    tab_id: 42, allow_tab_fallback: true, retry_access: false });
+  return { ...h, save, writes };
+}
+
+test("configuration save opens Seller Centre before starting one scoped sync", async () => {
+  const h = sellerCentreSave();
+  await h.save();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[0].message.type, "prepare_provider_v3");
+  assert.equal(h.calls[0].id, 42);
+  assert.equal(h.calls[1].control.lockedTabId, 42);
+  assert.equal(h.calls[1].control.retryAccess, false);
+  assert.equal(h.calls[1].account, "A");
+});
+
+test("a failed preparation saves the blocker for the selected shop without a popup", async () => {
+  const h = sellerCentreSave();
+  h.runtime.sendProviderMessage = async () => ({ ok: true });
+  await assert.rejects(h.save(), { syncReason: "chat_closed" });
+  assert.deepEqual(structuredClone(h.writes), [{ key: "shopee:A", patch: { sync_blocker: "chat_closed" } }]);
+});
