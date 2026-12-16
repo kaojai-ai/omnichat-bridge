@@ -1390,7 +1390,13 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   if (message?.type === "sync_account") {
     void retryProviderAccount(message).then(
       (result) => respond({ ok: true, ...result }),
-      (error) => respond({ ok: false, error: String(error) }),
+      (error) => {
+        if (error?.syncReason) void recordLog("error", "sync", "tab_unavailable", "Shopee sync could not select a ready tab.", {
+          provider: "shopee", provider_account_id: message.provider_account_id,
+          tab_id: message.tab_id, reason_code: error.syncReason,
+        });
+        respond({ ok: false, error: String(error), reason_code: error?.syncReason });
+      },
     );
     return true;
   }
@@ -3613,11 +3619,63 @@ async function exactProviderAccountTab(context, tabId, { shared_session = false 
   return tab;
 }
 
+function shopeeSyncError(reason, message) {
+  return Object.assign(new Error(message), { syncReason: reason });
+}
+
+async function syncTabPolicy(context, signal) {
+  const policy = await providerReadiness(context);
+  // A confirmed mismatch also cancels the job. Preserve the actionable reason.
+  if (policy?.reason_code === "wrong_account" && context.adapter.id === "shopee") {
+    throw shopeeSyncError("shop_conflict", "Check the signed-in shops before syncing.");
+  }
+  throwIfSyncCancelled(signal);
+  if (policy?.reason_code === "wrong_account") throw new Error("Provider account access changed or tabs report conflicting accounts. Verify the account and try Sync again.");
+  return policy;
+}
+
+function canSyncTab(status, context) {
+  return providerTabCanSend(status, context) && status?.capabilities?.message_recovery === true
+    && !(status.surface === "seller-centre" && status.chat_open === false);
+}
+
+function shopeeSyncBlocker(status) {
+  if (status.surface === "seller-centre" && status.chat_open === false) return "chat_closed";
+  if (status.list_ready === false) return "list_missing";
+  if (status.history_ready === false) return "history_missing";
+  return "tab_unready";
+}
+
+// A single wait budget for the whole shop. Never combine evidence across tabs.
+async function waitForShopeeSyncTab(context, candidates, signal) {
+  const deadline = Date.now() + 15_000;
+  const accountId = context.account.provider_account_id;
+  let reason = "tab_unready";
+  while (Date.now() < deadline) {
+    throwIfSyncCancelled(signal);
+    const statuses = await Promise.all(candidates.map(providerTabStatus));
+    throwIfSyncCancelled(signal);
+    if (statuses.some(status => status?.current_provider_account_id && status.current_provider_account_id !== accountId)) {
+      throw shopeeSyncError("shop_conflict", "Check the signed-in shops before syncing.");
+    }
+    const matching = statuses.filter(status => status?.current_provider_account_id === accountId);
+    if (matching.some(status => canSyncTab(status, context))) return;
+    reason = matching.length ? shopeeSyncBlocker(matching[0]) : "tab_unready";
+    if (matching.length && matching.every(status => shopeeSyncBlocker(status) === "chat_closed")) break;
+    await new Promise(resolve => setTimeout(resolve, Math.min(750, Math.max(0, deadline - Date.now()))));
+  }
+  throwIfSyncCancelled(signal);
+  throw shopeeSyncError(reason, "Shopee chat is not ready for sync.");
+}
+
 // Manual Sync keeps its freshly verified account scope, but may use a ready peer tab.
 async function manualSyncTab(context, sourceTabId, { shared_session = false, verified_context, signal } = {}) {
   const adapter = context.adapter;
   const source = await providerChatTabById(adapter, sourceTabId);
-  if (!source) throw new Error("Open this account's chat, then try Sync.");
+  if (!source) {
+    if (adapter.id === "shopee") throw shopeeSyncError("chat_closed", "Open Shopee chat.");
+    throw new Error("Open this account's chat, then try Sync.");
+  }
   if (!providerAccountMatchesTab(adapter, context.account, source)) throw new Error("The selected provider tab is in a different country.");
   const sourceContext = providerTabContext(source, adapter.id);
   if (verified_context && verified_context !== sourceContext) throw syncCancelledError();
@@ -3626,20 +3684,32 @@ async function manualSyncTab(context, sourceTabId, { shared_session = false, ver
     throwIfSyncCancelled(signal);
     if (!detection?.ok) throw new Error(detection?.error || "Could not verify the selected provider account.");
     if (!detection.accounts?.some(account => account.provider_account_id === context.account.provider_account_id)) {
+      if (adapter.id === "shopee") throw shopeeSyncError("wrong_shop", "Verify the selected Shopee shop.");
       throw new Error("The selected provider tab is signed in to a different account.");
     }
   }
   const currentSource = await providerChatTabById(adapter, sourceTabId);
   if (!currentSource || sourceContext !== providerTabContext(currentSource, adapter.id)) throw syncCancelledError();
-  // Preserve profile-wide account conflicts and session checks before choosing a peer.
-  const policy = await providerReadiness(context);
-  throwIfSyncCancelled(signal);
-  if (policy?.reason_code === "wrong_account") throw new Error("Provider account access changed or tabs report conflicting accounts. Verify the account and try Sync again.");
+  await syncTabPolicy(context, signal);
   const candidates = [source, ...orderProviderTabs(adapter, (await providerChatTabs(adapter))
-    .filter(tab => tab.id !== sourceTabId))];
+    .filter(tab => tab.id !== sourceTabId && providerAccountMatchesTab(adapter, context.account, tab)))];
+  const ready = await selectSyncTab(context, candidates, source, shared_session, signal);
+  if (ready) return ready;
+  if (adapter.id !== "shopee") throw new Error("Open this account's chat, then try Sync.");
+
+  await waitForShopeeSyncTab(context, candidates, signal);
+  if (sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
+  // A status probe is only a hint. Repeat the full identity and policy checks.
+  const recovered = await selectSyncTab(context, candidates, source, shared_session, signal);
+  if (!recovered) throw shopeeSyncError("tab_unready", "Refresh Shopee and retry Sync.");
+  return recovered;
+}
+
+async function selectSyncTab(context, candidates, source, shared_session, signal) {
+  const adapter = context.adapter;
+  const sourceTabId = source.id;
   for (const candidate of candidates) {
     throwIfSyncCancelled(signal);
-    if (!providerAccountMatchesTab(adapter, context.account, candidate)) continue;
     let tab, epoch, status;
     try {
       tab = await exactProviderAccountTab(context, candidate.id, { shared_session });
@@ -3651,11 +3721,8 @@ async function manualSyncTab(context, sourceTabId, { shared_session = false, ver
     }
     throwIfSyncCancelled(signal);
     if (epoch !== providerTabContext(tab, adapter.id)) continue;
-    if (!providerTabCanSend(status, context) || status?.capabilities?.message_recovery !== true
-      || (status.surface === "seller-centre" && status.chat_open === false)) continue;
-    const currentPolicy = await providerReadiness(context);
-    throwIfSyncCancelled(signal);
-    if (currentPolicy?.reason_code === "wrong_account") throw new Error("Provider account access changed or tabs report conflicting accounts. Verify the account and try Sync again.");
+    if (!canSyncTab(status, context)) continue;
+    const currentPolicy = await syncTabPolicy(context, signal);
     if (!currentPolicy?.eligible || currentPolicy.unknown || epoch !== providerTabContext(tab, adapter.id)) continue;
     if (candidate.id !== sourceTabId) await recordLog("info", "sync", "tab_fallback", "Manual Sync selected another ready tab for the same account.", {
       provider: adapter.id, provider_account_id: context.account.provider_account_id,
@@ -3665,7 +3732,7 @@ async function manualSyncTab(context, sourceTabId, { shared_session = false, ver
     });
     return { tab, epoch, generation: currentPolicy.generation };
   }
-  throw new Error("Open this account's chat, then try Sync.");
+  return null;
 }
 
 // Display metadata is applied only to the same configured account/session that requested it.

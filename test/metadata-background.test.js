@@ -58,6 +58,7 @@ function harness(provider = "shopee") {
     chrome: { runtime: { onMessage: { addListener: listener => { handler = listener; } } } },
   });
   vm.runInContext(section("function metadataScope(", "const providerAdapters =")
+    + section("function routingRecipient(", "async function queueMessagesForContext(")
     + section("async function persistAccountMetadata(", "async function detectOpenProviderAccount(")
     + section("chrome.runtime.onMessage.addListener((message, _sender, respond) => {", '  if (message?.type === "check_extension_update")')
     + "return false; });", runtime);

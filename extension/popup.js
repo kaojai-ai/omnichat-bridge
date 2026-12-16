@@ -166,6 +166,13 @@ const TRANSLATIONS = {
     logsSubmitted: (count) => `Submitted ${count} log entries.`, logsSubmitRemaining: (count) => `${count} entries remain. Submit again to send them.`,
     lineAccessUnknown: "No configured LINE accounts are verified for this login. Open LINE Chat and check access again.",
     inactiveShop: "Not active in this browser", activeShopContext: (shop) => `Active Shopee shop: ${shop}.`, separateProfiles: "Use a separate Chrome profile for each Shopee login to keep shops connected at the same time.", sessionUnverified: "The active Shopee shop is not verified yet. Open its chat to check the session.", sessionConflict: "Shopee tabs report different shops. Keep one Shopee login per Chrome profile, then refresh its chat.",
+    shopeePreparing: "Preparing Shopee chat…",
+    chat_closed: "Open Shopee chat, then retry.",
+    list_missing: "The conversation list did not load. Refresh Shopee, then retry.",
+    history_missing: "Open a customer conversation, then retry.",
+    tab_unready: "Shopee is not ready. Refresh the chat tab and retry.",
+    shop_conflict: "Shopee tabs report different shops. Close tabs for other shops, then retry.",
+    wrong_shop: "Check that you are signed in to the configured Shopee shop, then retry.",
     serverAccessNeeded: "Approve site access using Save configuration or Sync.",
     failed: "FAILED", syncFailed: "Sync failed", detectingShop: "Detecting account…", waitingForShop: "WAITING FOR ACCOUNT", configurationMissing: "No configuration is saved for this provider.", shopUnknown: "Cannot detect the signed-in shop. Open its Shopee chat and retry.", ready: "READY", syncing: "SYNCING", connected: "CONNECTED", offline: "OFFLINE", needConfig: "NEED CONFIG", leader: "LEADER", standby: "STANDBY", noLeader: "NOT READY", pending: (count) => `${count} pending`, discard: "Discard", openLogs: "Open Logs", openWebchat: "Open Webchat mini", retry: "Retry now", unattendedRecovery: "Recover provider tabs automatically", openingWebchat: "Opening Webchat mini…", checking: "Checking messages…", webchatOpened: "Webchat mini opened.", syncCancelled: "Sync cancelled.", noSyncInProgress: "No sync in progress.", cancelling: "Cancelling…", cancellingSync: "Cancelling sync…", unattendedEnabled: "Unattended recovery enabled.", unattendedDisabled: "Unattended recovery disabled.",
     loadFailed: "Could not load extension data. Close and reopen the popup.", loadingLogs: "Loading logs…", logsLoadFailed: "Could not load logs.", allCaughtUp: "All caught up.", sent: (count) => `Sent ${count} message${count === 1 ? "" : "s"}.`, messagesPending: (count) => `${count} message${count === 1 ? "" : "s"} pending.`, lastSynced: (value) => `Last synced ${value}`, noLogsMatch: "No logs match this level.", noLogsRecorded: "No logs recorded yet.", copied: "Copied", couldNotCopy: "Could not copy", copyId: (label) => `Copy ${label} ID`, openProviderChat: "Open a supported provider chat to detect your accounts.", openShopeeChat: "Open Webchat mini to detect your Shopee accounts.",
@@ -184,6 +191,13 @@ const TRANSLATIONS = {
     logsSubmitted: (count) => `ส่ง Logs แล้ว ${count} รายการ`, logsSubmitRemaining: (count) => `เหลือ ${count} รายการ กดส่งอีกครั้งเพื่อส่งรายการที่เหลือ`,
     lineAccessUnknown: "ยังยืนยันสิทธิ์บัญชี LINE ที่ตั้งค่าไว้ไม่ได้ เปิด LINE Chat แล้วตรวจสอบสิทธิ์อีกครั้ง",
     inactiveShop: "ไม่ได้ใช้งานในเบราว์เซอร์นี้", activeShopContext: (shop) => `ร้าน Shopee ที่ใช้งานอยู่: ${shop}`, separateProfiles: "ใช้โปรไฟล์ Chrome แยกสำหรับแต่ละบัญชี Shopee เพื่อเชื่อมต่อหลายร้านพร้อมกัน", sessionUnverified: "ยังยืนยันร้าน Shopee ที่ใช้งานอยู่ไม่ได้ เปิดแชตของร้านเพื่อตรวจสอบเซสชัน", sessionConflict: "แท็บ Shopee รายงานร้านไม่ตรงกัน ใช้บัญชี Shopee เดียวต่อโปรไฟล์ Chrome แล้วรีเฟรชแชตของร้าน",
+    shopeePreparing: "กำลังเตรียมข้อมูลแชท Shopee…",
+    chat_closed: "กรุณาเปิดหน้าแชท Shopee แล้วลองใหม่",
+    list_missing: "ยังโหลดรายการแชทไม่สำเร็จ กรุณารีเฟรชหน้า Shopee แล้วลองใหม่",
+    history_missing: "กรุณาเปิดแชทลูกค้า 1 รายการ แล้วลองใหม่",
+    tab_unready: "แชท Shopee ยังไม่พร้อม กรุณารีเฟรชหน้าแชทแล้วลองใหม่",
+    shop_conflict: "พบหลายบัญชี Shopee กรุณาปิดแท็บของร้านอื่นแล้วลองใหม่",
+    wrong_shop: "กรุณาตรวจสอบว่าเข้าสู่ระบบ Shopee ด้วยร้านที่ตั้งค่าไว้ แล้วลองใหม่",
     serverAccessNeeded: "อนุญาตการเข้าถึงเว็บไซต์ผ่านปุ่มบันทึกการตั้งค่าหรือซิงค์",
     failed: "ไม่สำเร็จ", syncFailed: "ซิงค์ไม่สำเร็จ", detectingShop: "กำลังตรวจหาบัญชี…", waitingForShop: "รอบัญชี", configurationMissing: "ยังไม่มีการตั้งค่าสำหรับผู้ให้บริการนี้", shopUnknown: "ยังตรวจไม่พบร้านค้าที่เข้าสู่ระบบ เปิดแชต Shopee แล้วลองอีกครั้ง", ready: "พร้อม", syncing: "กำลังซิงค์", connected: "เชื่อมต่อแล้ว", offline: "ออฟไลน์", needConfig: "ต้องตั้งค่า", leader: "ตัวหลัก", standby: "รอ", noLeader: "ยังไม่พร้อม", pending: (count) => `รอดำเนินการ ${count} รายการ`, discard: "ละทิ้ง", openLogs: "เปิด Logs", openWebchat: "เปิด Webchat mini", retry: "ลองใหม่", unattendedRecovery: "กู้คืนแท็บผู้ให้บริการอัตโนมัติ", openingWebchat: "กำลังเปิด Webchat mini…", checking: "กำลังตรวจหาข้อความที่พลาด…", webchatOpened: "เปิด Webchat mini แล้ว", syncCancelled: "ยกเลิกการซิงค์แล้ว", noSyncInProgress: "ไม่มีการซิงค์ที่กำลังทำงาน", cancelling: "กำลังยกเลิก…", cancellingSync: "กำลังยกเลิกการซิงค์…", unattendedEnabled: "เปิดการกู้คืนอัตโนมัติแล้ว", unattendedDisabled: "ปิดการกู้คืนอัตโนมัติแล้ว", loadFailed: "โหลดข้อมูลส่วนขยายไม่สำเร็จ กรุณาปิดแล้วเปิดป๊อปอัปใหม่", loadingLogs: "กำลังโหลด Logs…", logsLoadFailed: "โหลด Logs ไม่สำเร็จ", allCaughtUp: "ซิงค์ครบแล้ว", sent: (count) => `ส่งแล้ว ${count} ข้อความ`, messagesPending: (count) => `มีข้อความรอดำเนินการ ${count} รายการ`, lastSynced: (value) => `ซิงค์ล่าสุด ${value}`, noLogsMatch: "ไม่มี Logs ที่ตรงกับระดับนี้", noLogsRecorded: "ยังไม่มี Logs", copied: "คัดลอกแล้ว", couldNotCopy: "คัดลอกไม่ได้", copyId: (label) => `คัดลอก ID ${label}`, openProviderChat: "เปิดแชตของผู้ให้บริการที่รองรับเพื่อค้นหาบัญชี", openShopeeChat: "เปิด Webchat mini เพื่อค้นหาบัญชี Shopee", thisBrowser: "เบราว์เซอร์นี้", upToDate: "เป็นเวอร์ชันล่าสุด", updateNow: "อัปเดตตอนนี้", updatingExtension: "กำลังอัปเดต…",
   },
@@ -494,6 +508,13 @@ function accountRowStatus(account) {
   return accountCapabilityStatus(live, t) || accountConnectionStatus(live);
 }
 
+function syncFailure(result, account) {
+  if (!result?.reason_code || account?.provider !== "shopee") return result?.error || "Sync failed.";
+  const message = t(result.reason_code);
+  accountRetryErrors.set(accountConfigKey(account), { message, at: Date.now() });
+  return message;
+}
+
 async function retryAccount(account) {
   const key = accountConfigKey(account);
   const config = findAccountConfig(storedConfig, account);
@@ -508,9 +529,11 @@ async function retryAccount(account) {
       type: "sync_account",
       provider: account.provider,
       provider_account_id: account.provider_account_id,
+      ...(account.provider === "shopee" && isProviderChatTab && activeProviderAdapter?.id === "shopee"
+        ? { tab_id: popupTabId, allow_tab_fallback: true } : {}),
       refresh_metadata: true,
     });
-    if (!result?.ok || result?.error) throw new Error(result?.error || "Could not retry this account.");
+    if (!result?.ok || result?.error) throw new Error(result?.reason_code ? syncFailure(result, account) : result?.error || "Could not retry this account.");
     await refreshStoredState();
   } catch (error) {
     accountRetryErrors.set(key, { message: error.message, at: Date.now() });
@@ -1231,9 +1254,9 @@ function closeConfig() {
   if (screen === "dashboard") renderDashboard();
 }
 
-async function showSyncResult(result) {
+async function showSyncResult(result, account) {
   if (!result?.ok) {
-    renderDashboard(result?.error ?? "Sync failed.", true);
+    renderDashboard(syncFailure(result, account), true);
   } else {
     await refreshStoredState();
   }
@@ -1257,9 +1280,10 @@ async function autoStartSync(config) {
     accounts: accounts.map(account => findAccountConfig(config, account)) }));
   const command = provider === "line_oa"
     ? { type: "sync_line_tab", tab_id: tab.id, retry_access: false }
-    : { type: "sync_account", provider, provider_account_id: accounts[0].provider_account_id, tab_id: tab.id, retry_access: false };
+    : { type: "sync_account", provider, provider_account_id: accounts[0].provider_account_id, tab_id: tab.id, retry_access: false, allow_tab_fallback: provider === "shopee" };
   void chrome.runtime.sendMessage(command).then((result) => {
-    if (!result?.ok) reportConfigurationStatus(`Configuration saved. ${result?.error ?? "Sync failed."}`, true);
+    if (!result?.ok) reportConfigurationStatus(result?.reason_code
+      ? syncFailure(result, accounts[0]) : `Configuration saved. ${result?.error ?? "Sync failed."}`, true);
   }).catch((error) => {
     reportConfigurationStatus(`Configuration saved. ${error.message}`, true);
   });
@@ -1443,7 +1467,7 @@ syncButton.addEventListener("click", async () => {
     if (!detected?.ok) throw new Error(detected?.error || "Could not verify the active provider account. Refresh its chat and try Sync again.");
     pageAccounts = Array.isArray(detected.accounts) ? detected.accounts : [];
     const accounts = currentTabSyncAccounts(storedConfig, pageAccounts, provider);
-    if (!accounts.length) throw new Error("No configured account is available to this login.");
+    if (!accounts.length) throw new Error(provider === "shopee" ? t("wrong_shop") : "No configured account is available to this login.");
     await checkTargetPermission(accountOrigins({ ...storedConfig,
       accounts: accounts.map(account => findAccountConfig(storedConfig, account)) }));
     if (actionId !== syncActionId) return;
@@ -1454,13 +1478,14 @@ syncButton.addEventListener("click", async () => {
       result = await chrome.runtime.sendMessage({ type: "sync_line_tab", tab_id: tab.id, refresh_metadata: true });
     } else {
       const target = { provider, provider_account_id: accounts[0].provider_account_id, tab_id: tab.id };
-      pendingAction = "checking";
+      pendingAction = provider === "shopee" ? "shopeePreparing" : "checking";
+      if (provider === "shopee") accountRetryErrors.delete(accountConfigKey(accounts[0]));
       renderDashboard();
       result = await chrome.runtime.sendMessage({ type: "sync_account", ...target, refresh_metadata: true, allow_tab_fallback: true });
     }
     if (actionId === syncActionId) {
       pendingAction = "";
-      await showSyncResult(result);
+      await showSyncResult(result, accounts[0]);
       if (result?.ok && repaired.failed_tabs?.length) {
         const tabs = repaired.failed_tabs.map(item => `${item.provider === "line_oa" ? "LINE OA" : "Shopee"}${item.title ? `: ${item.title}` : ""}`).join(", ");
         renderDashboard(`Sync finished. Some tabs could not be repaired: ${tabs}. Let active work finish, then refresh those tabs and try Sync again.`, true);

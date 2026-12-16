@@ -144,3 +144,62 @@ for (const outcome of ["superseded", "failure", "recorded_failure"]) {
     assert.equal(logs.some(log => log.event === "superseded" && log.level === "info"), superseded);
   });
 }
+
+function manualShop(statuses, { conflict = false, cancel = false } = {}) {
+  let now = 0;
+  const controller = new AbortController();
+  const logs = [];
+  const tabs = statuses.map((_, i) => ({ id: i + 1 }));
+  const shop = context("shopee", "A");
+  const scope = vm.createContext({
+    Date: { now: () => now },
+    setTimeout(callback, ms) { now += ms; if (cancel) controller.abort(); callback(); },
+    providerChatTabById: async (_, id) => tabs[id - 1],
+    providerChatTabs: async () => tabs, orderProviderTabs: (_, items) => items,
+    providerAccountMatchesTab: () => true, providerTabContext: tab => tab.id,
+    detectOpenProviderAccount: async () => ({ ok: true, accounts: [shop.account] }),
+    providerReadiness: async () => ({ eligible: true, generation: 3, reason_code: conflict ? "wrong_account" : "ready" }),
+    exactProviderAccountTab: async (_, id) => tabs[id - 1],
+    providerTabCanSend: status => status.current_provider_account_id === "A",
+    providerTabStatus: async tab => {
+      const state = statuses[tab.id - 1](now);
+      return { current_provider_account_id: "A", list_ready: state !== "list", history_ready: state !== "history",
+        capabilities: { message_recovery: state === "ready" } };
+    },
+    throwIfSyncCancelled: signal => signal.throwIfAborted(),
+    recordLog: async (...args) => logs.push(args.at(-1)),
+  });
+  vm.runInContext(source.slice(source.indexOf("function shopeeSyncError("), source.indexOf("// Display metadata")), scope);
+  return { run: () => scope.manualSyncTab(shop, 1, { signal: controller.signal }), elapsed: () => now, logs };
+}
+
+test("manual Shopee sync uses current tab first and immediately falls back to a ready same-shop tab", async () => {
+  for (const first of ["ready", "list"]) {
+    const h = manualShop([() => first, () => "ready"]);
+    assert.equal((await h.run()).tab.id, first === "ready" ? 1 : 2);
+    assert.equal(h.elapsed(), 0);
+  }
+});
+
+test("one click resumes as soon as the same shop becomes ready in either tab", async () => {
+  const loading = ms => ms >= 1500 ? "ready" : "list";
+  for (const states of [[loading], [() => "history", loading]]) {
+    const h = manualShop(states);
+    assert.equal((await h.run()).tab.id, states.length);
+    assert.equal(h.elapsed(), 1500);
+  }
+});
+
+test("partial tabs never combine their evidence or multiply the timeout", async () => {
+  for (const missing of ["list", "history"]) {
+    const h = manualShop([() => missing, () => missing === "list" ? "history" : "list"]);
+    await assert.rejects(h.run(), { syncReason: missing + "_missing" });
+    assert.equal(h.elapsed(), 15000);
+    assert.equal(h.logs.length, 0);
+  }
+});
+
+test("manual sync blocks conflicting shops and respects cancellation while waiting", async () => {
+  await assert.rejects(manualShop([() => "ready"], { conflict: true }).run(), { syncReason: "shop_conflict" });
+  await assert.rejects(manualShop([() => "list"], { cancel: true }).run(), { name: "AbortError" });
+});

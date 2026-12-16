@@ -23,6 +23,7 @@ function harness({ provider = "shopee", action = "sync", unknown = false, freshA
   const permissionScopes = [];
   const button = { dataset: { action }, addEventListener: (_event, handler) => { click = handler; } };
   const scope = vm.createContext({
+    accountRetryErrors: new Map(), accountConfigKey: account => account.provider_account_id,
     syncButton: button, storedConfig: { accounts: [...accounts, { provider: "shopee", provider_account_id: "other-shop" }] }, detectedAccounts: accounts, pageAccounts: accounts, activeProviderAdapter: { id: provider }, pendingAction: "",
     progressArea: {}, status: { classList: { remove() {} } },
     logPopup() {}, diagnosticErrorDetails: () => ({}),
