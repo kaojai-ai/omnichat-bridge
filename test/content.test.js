@@ -1364,17 +1364,18 @@ test("LINE account denial updates scoped readiness without replacing the shared 
 
 test("Shopee missing-list probe reports draft safety without exposing draft text", async () => {
   const bridge = contentBridge();
-  const field = { contains: element => element === field, querySelector: () => null };
+  const field = { contains: element => element === field, querySelector: () => null, closest: () => null };
   bridge.document.querySelectorAll = selector => selector.includes("textarea") ? [field] : [];
-  for (const mode of ["empty", "typing", "draft", "attachment"]) {
+  for (const mode of ["empty", "typing", "draft", "attachment", "search"]) {
     bridge.document.activeElement = mode === "typing" ? field : null;
-    field.value = mode === "draft" ? "private draft" : "";
+    field.type = mode === "search" ? "search" : "text";
+    field.value = ["draft", "search"].includes(mode) ? "private draft" : "";
     field.files = mode === "attachment" ? [{}] : [];
     const pending = bridge.sendCommand({ type: "get_provider_status_v3" });
     const request = bridge.runtimeMessages.findLast(message => message.type === "check_provider_status_v3");
     await bridge.providerEvent({ type: "provider_status", request_id: request.request_id, list_ready: false });
     const status = await pending;
-    assert.equal(status.safe_to_reload, mode === "empty");
+    assert.equal(status.safe_to_reload, mode === "empty" || mode === "search");
     assert.ok(!JSON.stringify(status).includes("private draft"));
   }
 });

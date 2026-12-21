@@ -1371,7 +1371,8 @@
     }
     for (const field of document.querySelectorAll('textarea, input:not([type=hidden]), [contenteditable]:not([contenteditable=false]), [role=textbox]')) {
       if (field.contains(document.activeElement) || field.files?.length) return false;
-      if (["checkbox", "radio", "button", "submit"].includes(field.type)) continue;
+      if (field.type === "search" || field.closest('[role="search"], [role="searchbox"]')) continue;
+      if (field.tagName === "INPUT" && !["text", "file"].includes(field.type)) continue;
       if (field.value || field.textContent?.trim() || field.querySelector("img, video, audio")) return false;
     }
     return true;
@@ -1390,7 +1391,7 @@
       surface_ready: providerSurfaceReady,
       send_verified_at: sendVerifiedAt,
       ...providerReadinessDetails,
-      ...(providerAdapter.id === "shopee" && providerReadinessDetails.list_ready === false
+      ...(providerAdapter.id === "shopee" && (providerReadinessDetails.list_ready === false || providerCapabilities.message_recovery === false)
         ? { safe_to_reload: safeToReloadChat() } : {}),
       capabilities: { ...providerCapabilities },
       realtime_transport: providerRealtimeTransport,

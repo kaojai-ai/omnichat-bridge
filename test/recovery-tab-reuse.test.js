@@ -147,8 +147,8 @@ test("owned-tab reload yields to a send arriving during its storage await", asyn
   const started = new Promise(resolve => { storageStarted = resolve; });
   const events = [];
   const h = harness("shopee", {
-    owned: true, tabs: [{ id: 42, url: "https://provider.example/chat" }],
-    status: { healthy: false, current_provider_account_id: "account", capabilities: { message_recovery: false } },
+    owned: true, tabs: [{ id: 42, active: false, url: "https://provider.example/chat" }],
+    status: { safe_to_reload: true, healthy: false, current_provider_account_id: "account", capabilities: { message_recovery: false } },
     onUpdate: async patch => {
       if (patch.template_reload_at) { storageStarted(); await blockedStorage; }
     },
@@ -173,8 +173,8 @@ test("owned-tab reload yields to a send arriving during its storage await", asyn
 test("owned-tab reload yields to an already queued send", async () => {
   let releaseSend;
   const h = harness("shopee", {
-    owned: true, tabs: [{ id: 42, url: "https://provider.example/chat" }],
-    status: { healthy: false, current_provider_account_id: "account", capabilities: { message_recovery: false } },
+    owned: true, tabs: [{ id: 42, active: false, url: "https://provider.example/chat" }],
+    status: { safe_to_reload: true, healthy: false, current_provider_account_id: "account", capabilities: { message_recovery: false } },
   });
   const send = h.replyQueue.run("shopee:account", () => new Promise(resolve => { releaseSend = resolve; }));
   await h.run();
@@ -184,4 +184,17 @@ test("owned-tab reload yields to an already queued send", async () => {
   await send;
   await h.run();
   assert.equal(h.calls.reloaded, 1);
+});
+
+test("automatic recovery requires positive draft safety before and after persistence", async () => {
+  for (const initial of [undefined, false, true]) {
+    const status = { current_provider_account_id: "account", safe_to_reload: initial, capabilities: { message_recovery: false } };
+    const h = harness("shopee", {
+      owned: true, tabs: [{ id: 42, active: false, url: "https://provider.example/chat" }], status,
+      onUpdate: patch => { if (patch.template_reload_at) status.safe_to_reload = false; },
+    });
+    await h.run();
+    assert.equal(h.calls.reloaded, 0);
+    assert.ok(!h.record().template_reload_at);
+  }
 });

@@ -174,6 +174,7 @@ function manualShop(statuses, { conflict = false, cancel = false, onPrepare, pee
     providerTabCanSend: status => status.current_provider_account_id === "A",
     providerTabStatus: async tab => {
       const state = statuses[tab.id - 1](now, reloads);
+      if (state === "loading") return { current_provider_account_id: null };
       return { current_provider_account_id: state === "other" ? "B" : "A",
         surface: state === "closed" ? "seller-centre" : "new-webchat", chat_open: state !== "closed",
         safe_to_reload: safe, list_ready: state !== "list", history_ready: state !== "history",
@@ -251,13 +252,13 @@ test("a panel that stays closed returns actionable guidance after one preparatio
   assert.equal(h.elapsed(), 15000);
 });
 
-test("manual retry reloads once after the wait and verifies the new shop", async () => {
+test("manual retry reloads once immediately and verifies the new shop", async () => {
   for (const outcome of ["ready", "list", "other"]) {
     const h = manualShop([(_, reloads) => reloads ? outcome : "list"], { manual: true });
     if (outcome === "ready") assert.equal((await h.run()).tab.id, 1);
     else await assert.rejects(h.run(), { syncReason: outcome === "list" ? "list_missing" : "shop_conflict" });
     assert.equal(h.reloads(), 1);
-    assert.equal(h.elapsed(), outcome === "list" ? 30000 : 15000);
+    assert.equal(h.elapsed(), outcome === "list" ? 15000 : 0);
   }
 });
 
@@ -265,7 +266,22 @@ test("manual retry leaves drafts untouched and prefers a ready peer", async () =
   const blocked = manualShop([() => "list"], { manual: true, safe: false });
   await assert.rejects(blocked.run(), { syncReason: "reload_blocked" });
   assert.equal(blocked.reloads(), 0);
+  assert.equal(blocked.elapsed(), 0);
   const peer = manualShop([() => "list", () => "ready"], { manual: true });
   assert.equal((await peer.run()).tab.id, 2);
   assert.equal(peer.reloads(), 0);
+});
+
+test("a verified peer takes over while the reloaded source has no identity yet", async () => {
+  const h = manualShop([(_, n) => n ? "loading" : "list", (_, n) => n ? "ready" : "list"], { manual: true });
+  assert.equal((await h.run()).tab.id, 2);
+  assert.equal(h.reloads(), 1);
+  assert.equal(h.elapsed(), 0);
+});
+
+test("manual retry resumes on the first ready probe after reload", async () => {
+  const h = manualShop([(ms, n) => !n ? "list" : ms < 750 ? "loading" : "ready"], { manual: true });
+  assert.equal((await h.run()).tab.id, 1);
+  assert.equal(h.elapsed(), 750);
+  assert.equal(h.reloads(), 1);
 });

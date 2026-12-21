@@ -2190,7 +2190,7 @@ async function resolveProviderRecoveryTab(adapter, context, allowTabRecovery) {
     const reload = recoveryTemplateReloads.get(recoveryKey) ?? (record?.template_reload_at ? { tabId: record.tab_id, at: record.template_reload_at } : null);
     if (!isHealthy && adapter.id === "shopee" && allowTabRecovery
       && record?.opened_by_extension === true && record.tab_id === trackedTab.id
-      && selected.status?.safe_to_reload !== false && trackedTab.active !== true
+      && selected.status?.safe_to_reload === true && trackedTab.active === false
       && !activeProviderSendAccounts.has(context.key)
       && (!reload || reload.tabId !== trackedTab.id)) {
       // Reserve the same queue as sends before persisting the reload attempt.
@@ -2208,7 +2208,11 @@ async function resolveProviderRecoveryTab(adapter, context, allowTabRecovery) {
           reason: "Preparing Shopee chat request templates.",
         });
         const currentTab = await getTab(trackedTab.id);
-        if (!isUncontended() || !currentTab || currentTab.url !== trackedTab.url) {
+        const currentStatus = currentTab?.url === trackedTab.url && currentTab?.active === false
+          ? await providerTabStatus(currentTab) : null;
+        if (!isUncontended() || currentStatus?.safe_to_reload !== true
+          || currentStatus.current_provider_account_id !== context.account.provider_account_id
+          || healthyCandidate({ status: currentStatus })) {
           record = await updateProviderRecoveryTabState(recoveryKey, previousReloadState);
           return false;
         }
@@ -3659,7 +3663,7 @@ async function syncTabCandidates(context, source) {
 }
 
 // A single wait budget for the whole shop. Never combine evidence across tabs.
-async function waitForShopeeSyncTab(context, source, signal) {
+async function waitForShopeeSyncTab(context, source, signal, reloadControl) {
   let preparationStarted = false;
   const deadline = Date.now() + 15_000;
   const accountId = context.account.provider_account_id;
@@ -3673,7 +3677,11 @@ async function waitForShopeeSyncTab(context, source, signal) {
       throw shopeeSyncError("shop_conflict", "Check the signed-in shops before syncing.");
     }
     const matching = statuses.filter(status => status?.current_provider_account_id === accountId);
-    if (matching.some(status => canSyncTab(status, context))) return candidates;
+    // Ignore evidence from the old document until Chrome reports the reload.
+    // A verified peer can take over while the source is still initializing.
+    const offset = reloadControl?.reloadUrl ? 1 : 0;
+    if (statuses.slice(offset).some(status => status?.current_provider_account_id === accountId
+      && canSyncTab(status, context))) return candidates.slice(offset);
     reason = matching.length ? shopeeSyncBlocker(matching[0]) : "tab_unready";
     // Only open the verified source panel. Keep checking peers while it initializes.
     if (!preparationStarted && statuses[0]?.current_provider_account_id === accountId
@@ -3738,21 +3746,10 @@ async function manualSyncTab(context, sourceTabId, { shared_session = false, ver
   if (ready) return ready;
   if (adapter.id !== "shopee") throw new Error("Open this account's chat, then try Sync.");
 
-  let refreshed;
-  try {
-    refreshed = await waitForShopeeSyncTab(context, source, signal);
-    if (sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
-  } catch (error) {
-    if (error.syncReason !== "list_missing" || !control?.retryAccess
-      || !await reloadMissingShopeeList(context, source, control, signal)) throw error;
-    refreshed = await waitForShopeeSyncTab(context, source, signal);
-    if (control.reloadUrl || sourceContext === providerTabContext(source, adapter.id)) throw error;
-    const reloaded = await providerChatTabById(adapter, sourceTabId);
-    if (reloaded?.url !== source.url) throw syncCancelledError();
-    const status = await providerTabStatus(reloaded);
-    throwIfSyncCancelled(signal);
-    if (status?.current_provider_account_id !== context.account.provider_account_id) throw error;
-  }
+  // Explicit retries may repair a fully loaded page immediately. Only initialization waits.
+  const reloading = control?.retryAccess && await reloadMissingShopeeList(context, source, control, signal);
+  const refreshed = await waitForShopeeSyncTab(context, source, signal, reloading ? control : null);
+  if (!reloading && sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
   // A status probe is only a hint. Repeat the full identity and policy checks.
   const recovered = await selectSyncTab(context, refreshed, source, shared_session, signal);
   if (!recovered) throw shopeeSyncError("tab_unready", "Refresh Shopee and retry Sync.");
