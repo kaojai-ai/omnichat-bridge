@@ -145,11 +145,14 @@ for (const outcome of ["superseded", "failure", "recorded_failure"]) {
   });
 }
 
-function manualShop(statuses, { conflict = false, cancel = false, onPrepare, peerAt = 0 } = {}) {
+function manualShop(statuses, { conflict = false, cancel = false, onPrepare, peerAt = 0, manual = false, safe = true } = {}) {
   let now = 0;
   const controller = new AbortController();
   const logs = [];
-  const tabs = statuses.map((_, i) => ({ id: i + 1 }));
+  const tabs = statuses.map((_, i) => ({ id: i + 1, url: "https://seller.shopee.co.th/new-webchat/conversations", status: "complete" }));
+  const control = { retryAccess: manual, tabId: 1, controller };
+  const epochs = new Map();
+  let reloads = 0;
   const shop = context("shopee", "A");
   const scope = vm.createContext({
     Date: { now: () => now },
@@ -157,23 +160,31 @@ function manualShop(statuses, { conflict = false, cancel = false, onPrepare, pee
     providerChatTabById: async (_, id) => tabs[id - 1],
     providerChatTabs: async () => now < peerAt ? tabs.slice(0, 1) : tabs,
     prepareProviderTab: async tab => onPrepare(tab), orderProviderTabs: (_, items) => items,
-    providerAccountMatchesTab: () => true, providerTabContext: tab => tab.id,
+    providerAccountMatchesTab: () => true, providerTabContext: tab => tab.id + ":" + (epochs.get(tab.id) ?? 0),
+    accountSyncs: new Map([["A", control]]), providerTabEpochs: epochs,
+    lineTabSyncs: new Map(), providerBridgeChecks: new Map(), providerPolicyTabIds: new Map(),
+    activeProviderSendAccounts: new Set(), replyQueue: { runIfIdle: (_, action) => action(() => true) },
+    chrome: { tabs: { reload: async id => {
+      reloads++;
+      scope.invalidateProviderTab(id, "provider_tab_navigated", tabs[id - 1].url);
+    } } },
     detectOpenProviderAccount: async () => ({ ok: true, accounts: [shop.account] }),
     providerReadiness: async () => ({ eligible: true, generation: 3, reason_code: conflict ? "wrong_account" : "ready" }),
     exactProviderAccountTab: async (_, id) => tabs[id - 1],
     providerTabCanSend: status => status.current_provider_account_id === "A",
     providerTabStatus: async tab => {
-      const state = statuses[tab.id - 1](now);
+      const state = statuses[tab.id - 1](now, reloads);
       return { current_provider_account_id: state === "other" ? "B" : "A",
         surface: state === "closed" ? "seller-centre" : "new-webchat", chat_open: state !== "closed",
-        list_ready: state !== "list", history_ready: state !== "history",
+        safe_to_reload: safe, list_ready: state !== "list", history_ready: state !== "history",
         capabilities: { message_recovery: state === "ready" } };
     },
     throwIfSyncCancelled: signal => signal.throwIfAborted(),
     recordLog: async (...args) => logs.push(args.at(-1)),
   });
   vm.runInContext(source.slice(source.indexOf("function shopeeSyncError("), source.indexOf("// Display metadata")), scope);
-  return { run: () => scope.manualSyncTab(shop, 1, { signal: controller.signal }), elapsed: () => now, logs };
+  vm.runInContext(source.slice(source.indexOf("function invalidateProviderTab("), source.indexOf("chrome.tabs.onUpdated.addListener")), scope);
+  return { reloads: () => reloads, run: () => scope.manualSyncTab(shop, 1, { signal: controller.signal, control }), elapsed: () => now, logs };
 }
 
 test("manual Shopee sync uses current tab first and immediately falls back to a ready same-shop tab", async () => {
@@ -238,4 +249,23 @@ test("a panel that stays closed returns actionable guidance after one preparatio
   await assert.rejects(h.run(), { syncReason: "chat_closed" });
   assert.equal(attempts, 1);
   assert.equal(h.elapsed(), 15000);
+});
+
+test("manual retry reloads once after the wait and verifies the new shop", async () => {
+  for (const outcome of ["ready", "list", "other"]) {
+    const h = manualShop([(_, reloads) => reloads ? outcome : "list"], { manual: true });
+    if (outcome === "ready") assert.equal((await h.run()).tab.id, 1);
+    else await assert.rejects(h.run(), { syncReason: outcome === "list" ? "list_missing" : "shop_conflict" });
+    assert.equal(h.reloads(), 1);
+    assert.equal(h.elapsed(), outcome === "list" ? 30000 : 15000);
+  }
+});
+
+test("manual retry leaves drafts untouched and prefers a ready peer", async () => {
+  const blocked = manualShop([() => "list"], { manual: true, safe: false });
+  await assert.rejects(blocked.run(), { syncReason: "reload_blocked" });
+  assert.equal(blocked.reloads(), 0);
+  const peer = manualShop([() => "list", () => "ready"], { manual: true });
+  assert.equal((await peer.run()).tab.id, 2);
+  assert.equal(peer.reloads(), 0);
 });
