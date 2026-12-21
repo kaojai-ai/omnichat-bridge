@@ -1391,7 +1391,7 @@
       surface_ready: providerSurfaceReady,
       send_verified_at: sendVerifiedAt,
       ...providerReadinessDetails,
-      ...(providerAdapter.id === "shopee" && (providerReadinessDetails.list_ready === false || providerCapabilities.message_recovery === false)
+      ...(providerAdapter.id === "shopee"
         ? { safe_to_reload: safeToReloadChat() } : {}),
       capabilities: { ...providerCapabilities },
       realtime_transport: providerRealtimeTransport,

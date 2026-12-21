@@ -1379,3 +1379,13 @@ test("Shopee missing-list probe reports draft safety without exposing draft text
     assert.ok(!JSON.stringify(status).includes("private draft"));
   }
 });
+
+test("Shopee reports draft safety when realtime disconnects with both templates ready", async () => {
+  const bridge = contentBridge();
+  bridge.document.querySelectorAll = () => [];
+  const pending = bridge.sendCommand({ type: "get_provider_status_v3" });
+  const request = bridge.runtimeMessages.findLast(message => message.type === "check_provider_status_v3");
+  await bridge.providerEvent({ type: "provider_status", request_id: request.request_id,
+    list_ready: true, history_ready: true, realtime_connected: false, capabilities: { message_recovery: true } });
+  assert.equal((await pending).safe_to_reload, true);
+});

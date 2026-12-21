@@ -198,3 +198,16 @@ test("automatic recovery requires positive draft safety before and after persist
     assert.ok(!h.record().template_reload_at);
   }
 });
+
+test("disconnected owned chat with both templates reloads once only when safe", async () => {
+  for (const safe of [true, false, undefined]) {
+    const h = harness("shopee", {
+      owned: true, tabs: [{ id: 42, active: false, url: "https://provider.example/chat" }],
+      status: { healthy: false, realtime_connected: false, current_provider_account_id: "account",
+        safe_to_reload: safe, list_ready: true, history_ready: true, capabilities: { message_recovery: true } },
+    });
+    await h.run();
+    await h.run();
+    assert.equal(h.calls.reloaded, safe ? 1 : 0);
+  }
+});

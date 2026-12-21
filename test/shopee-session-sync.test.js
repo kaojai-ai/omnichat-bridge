@@ -145,11 +145,12 @@ for (const outcome of ["superseded", "failure", "recorded_failure"]) {
   });
 }
 
-function manualShop(statuses, { conflict = false, cancel = false, onPrepare, peerAt = 0, manual = false, safe = true } = {}) {
+function manualShop(statuses, { conflict = false, cancel = false, onPrepare, peerAt = 0, manual = false, safe = true, loadingUntil = 0, sendingUntil = 0 } = {}) {
   let now = 0;
   const controller = new AbortController();
   const logs = [];
-  const tabs = statuses.map((_, i) => ({ id: i + 1, url: "https://seller.shopee.co.th/new-webchat/conversations", status: "complete" }));
+  const tabs = statuses.map((_, i) => ({ id: i + 1, url: "https://seller.shopee.co.th/new-webchat/conversations",
+    get status() { return now < loadingUntil ? "loading" : "complete"; } }));
   const control = { retryAccess: manual, tabId: 1, controller };
   const epochs = new Map();
   let reloads = 0;
@@ -163,7 +164,7 @@ function manualShop(statuses, { conflict = false, cancel = false, onPrepare, pee
     providerAccountMatchesTab: () => true, providerTabContext: tab => tab.id + ":" + (epochs.get(tab.id) ?? 0),
     accountSyncs: new Map([["A", control]]), providerTabEpochs: epochs,
     lineTabSyncs: new Map(), providerBridgeChecks: new Map(), providerPolicyTabIds: new Map(),
-    activeProviderSendAccounts: new Set(), replyQueue: { runIfIdle: (_, action) => action(() => true) },
+    activeProviderSendAccounts: { has: () => now < sendingUntil }, replyQueue: { runIfIdle: (_, action) => action(() => true) },
     chrome: { tabs: { reload: async id => {
       reloads++;
       scope.invalidateProviderTab(id, "provider_tab_navigated", tabs[id - 1].url);
@@ -284,4 +285,20 @@ test("manual retry resumes on the first ready probe after reload", async () => {
   assert.equal((await h.run()).tab.id, 1);
   assert.equal(h.elapsed(), 750);
   assert.equal(h.reloads(), 1);
+});
+
+for (const delay of ["loadingUntil", "sendingUntil"]) {
+  test("manual retry rechecks eligibility after " + delay, async () => {
+    const h = manualShop([(_, n) => n ? "ready" : "list"], { manual: true, [delay]: 750 });
+    assert.equal((await h.run()).tab.id, 1);
+    assert.equal(h.reloads(), 1);
+    assert.equal(h.elapsed(), 750);
+  });
+}
+
+test("a delayed reload shares the original deadline and cannot repeat", async () => {
+  const h = manualShop([() => "list"], { manual: true, sendingUntil: 3000 });
+  await assert.rejects(h.run(), { syncReason: "list_missing" });
+  assert.equal(h.reloads(), 1);
+  assert.equal(h.elapsed(), 15000);
 });

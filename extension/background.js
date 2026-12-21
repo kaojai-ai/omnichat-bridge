@@ -3662,6 +3662,11 @@ async function syncTabCandidates(context, source) {
   return [source, ...orderProviderTabs(adapter, peers)];
 }
 
+function missingShopeeList(status, accountId) {
+  return status?.current_provider_account_id === accountId && ["webchat", "new-webchat"].includes(status.surface)
+    && status.list_ready === false && status.history_ready === true;
+}
+
 // A single wait budget for the whole shop. Never combine evidence across tabs.
 async function waitForShopeeSyncTab(context, source, signal, reloadControl) {
   let preparationStarted = false;
@@ -3683,6 +3688,10 @@ async function waitForShopeeSyncTab(context, source, signal, reloadControl) {
     if (statuses.slice(offset).some(status => status?.current_provider_account_id === accountId
       && canSyncTab(status, context))) return candidates.slice(offset);
     reason = matching.length ? shopeeSyncBlocker(matching[0]) : "tab_unready";
+    // Undefined means no reload yet. Navigation consumes the URL by setting it to null.
+    if (reloadControl?.retryAccess && reloadControl.reloadUrl === undefined
+      && missingShopeeList(statuses[0], accountId)
+      && await reloadMissingShopeeList(context, source, reloadControl, signal, deadline)) continue;
     // Only open the verified source panel. Keep checking peers while it initializes.
     if (!preparationStarted && statuses[0]?.current_provider_account_id === accountId
       && shopeeSyncBlocker(statuses[0]) === "chat_closed") {
@@ -3697,17 +3706,15 @@ async function waitForShopeeSyncTab(context, source, signal, reloadControl) {
   throw shopeeSyncError(reason, "Shopee chat is not ready for sync.");
 }
 
-async function reloadMissingShopeeList(context, source, control, signal) {
+async function reloadMissingShopeeList(context, source, control, signal, deadline) {
   return replyQueue.runIfIdle(context.key, async isUncontended => {
     await syncTabPolicy(context, signal);
     const tab = await providerChatTabById(context.adapter, source.id);
     if (!tab || tab.url !== source.url || tab.status !== "complete") return false;
     const status = await providerTabStatus(tab);
     throwIfSyncCancelled(signal);
-    if (status?.current_provider_account_id !== context.account.provider_account_id
-      || !["webchat", "new-webchat"].includes(status.surface)
-      || status.list_ready !== false || status.history_ready !== true
-      || !isUncontended() || activeProviderSendAccounts.has(context.key)) return false;
+    if (!missingShopeeList(status, context.account.provider_account_id)
+      || Date.now() >= deadline || !isUncontended() || activeProviderSendAccounts.has(context.key)) return false;
     if (status.safe_to_reload !== true) throw shopeeSyncError("reload_blocked", "Check Shopee for unsent drafts before retrying.");
     control.reloadUrl = tab.url;
     await chrome.tabs.reload(tab.id);
@@ -3746,10 +3753,8 @@ async function manualSyncTab(context, sourceTabId, { shared_session = false, ver
   if (ready) return ready;
   if (adapter.id !== "shopee") throw new Error("Open this account's chat, then try Sync.");
 
-  // Explicit retries may repair a fully loaded page immediately. Only initialization waits.
-  const reloading = control?.retryAccess && await reloadMissingShopeeList(context, source, control, signal);
-  const refreshed = await waitForShopeeSyncTab(context, source, signal, reloading ? control : null);
-  if (!reloading && sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
+  const refreshed = await waitForShopeeSyncTab(context, source, signal, control);
+  if (control?.reloadUrl !== null && sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
   // A status probe is only a hint. Repeat the full identity and policy checks.
   const recovered = await selectSyncTab(context, refreshed, source, shared_session, signal);
   if (!recovered) throw shopeeSyncError("tab_unready", "Refresh Shopee and retry Sync.");
