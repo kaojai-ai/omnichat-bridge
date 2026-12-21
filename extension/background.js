@@ -2190,6 +2190,7 @@ async function resolveProviderRecoveryTab(adapter, context, allowTabRecovery) {
     const reload = recoveryTemplateReloads.get(recoveryKey) ?? (record?.template_reload_at ? { tabId: record.tab_id, at: record.template_reload_at } : null);
     if (!isHealthy && adapter.id === "shopee" && allowTabRecovery
       && record?.opened_by_extension === true && record.tab_id === trackedTab.id
+      && selected.status?.safe_to_reload === true && trackedTab.active === false
       && !activeProviderSendAccounts.has(context.key)
       && (!reload || reload.tabId !== trackedTab.id)) {
       // Reserve the same queue as sends before persisting the reload attempt.
@@ -2207,7 +2208,11 @@ async function resolveProviderRecoveryTab(adapter, context, allowTabRecovery) {
           reason: "Preparing Shopee chat request templates.",
         });
         const currentTab = await getTab(trackedTab.id);
-        if (!isUncontended() || !currentTab || currentTab.url !== trackedTab.url) {
+        const currentStatus = currentTab?.url === trackedTab.url && currentTab?.active === false
+          ? await providerTabStatus(currentTab) : null;
+        if (!isUncontended() || currentStatus?.safe_to_reload !== true
+          || currentStatus.current_provider_account_id !== context.account.provider_account_id
+          || healthyCandidate({ status: currentStatus })) {
           record = await updateProviderRecoveryTabState(recoveryKey, previousReloadState);
           return false;
         }
@@ -3446,11 +3451,15 @@ function invalidateProviderSession(provider, reason) {
   }
 }
 
-function invalidateProviderTab(tabId, reason) {
+function invalidateProviderTab(tabId, reason, loadingUrl) {
   lineTabSyncs.get(tabId)?.controller.abort();
   providerBridgeChecks.delete(tabId);
   providerTabEpochs.set(tabId, (providerTabEpochs.get(tabId) ?? 0) + 1);
   for (const control of [...accountSyncs.values()]) {
+    if (loadingUrl && control?.reloadUrl === loadingUrl && control.tabId === tabId) {
+      control.reloadUrl = null; // Only the requested same-URL reload may continue this preparation.
+      continue;
+    }
     if (control?.tabId === tabId || control?.lockedTabId === tabId) {
       control.recoveryCompletion?.reject(Object.assign(new Error("Page changed. Sync again."), { reason_code: "provider_page_changed" }));
       control.controller.abort();
@@ -3467,7 +3476,7 @@ function invalidateProviderTab(tabId, reason) {
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.url || changeInfo.status === "loading") invalidateProviderTab(tabId, "provider_tab_navigated");
+  if (changeInfo.url || changeInfo.status === "loading") invalidateProviderTab(tabId, "provider_tab_navigated", changeInfo.url ? undefined : tab.url);
   if (changeInfo.url) {
     void ensureLiveConnection().catch((error) => recordUnexpected("connection_status", error));
   }
@@ -3653,8 +3662,13 @@ async function syncTabCandidates(context, source) {
   return [source, ...orderProviderTabs(adapter, peers)];
 }
 
+function missingShopeeList(status, accountId) {
+  return status?.current_provider_account_id === accountId && ["webchat", "new-webchat"].includes(status.surface)
+    && status.list_ready === false && status.history_ready === true;
+}
+
 // A single wait budget for the whole shop. Never combine evidence across tabs.
-async function waitForShopeeSyncTab(context, source, signal) {
+async function waitForShopeeSyncTab(context, source, signal, reloadControl) {
   let preparationStarted = false;
   const deadline = Date.now() + 15_000;
   const accountId = context.account.provider_account_id;
@@ -3668,8 +3682,16 @@ async function waitForShopeeSyncTab(context, source, signal) {
       throw shopeeSyncError("shop_conflict", "Check the signed-in shops before syncing.");
     }
     const matching = statuses.filter(status => status?.current_provider_account_id === accountId);
-    if (matching.some(status => canSyncTab(status, context))) return candidates;
+    // Ignore evidence from the old document until Chrome reports the reload.
+    // A verified peer can take over while the source is still initializing.
+    const offset = reloadControl?.reloadUrl ? 1 : 0;
+    if (statuses.slice(offset).some(status => status?.current_provider_account_id === accountId
+      && canSyncTab(status, context))) return candidates.slice(offset);
     reason = matching.length ? shopeeSyncBlocker(matching[0]) : "tab_unready";
+    // Undefined means no reload yet. Navigation consumes the URL by setting it to null.
+    if (reloadControl?.retryAccess && reloadControl.reloadUrl === undefined
+      && missingShopeeList(statuses[0], accountId)
+      && await reloadMissingShopeeList(context, source, reloadControl, signal, deadline)) continue;
     // Only open the verified source panel. Keep checking peers while it initializes.
     if (!preparationStarted && statuses[0]?.current_provider_account_id === accountId
       && shopeeSyncBlocker(statuses[0]) === "chat_closed") {
@@ -3684,8 +3706,27 @@ async function waitForShopeeSyncTab(context, source, signal) {
   throw shopeeSyncError(reason, "Shopee chat is not ready for sync.");
 }
 
+async function reloadMissingShopeeList(context, source, control, signal, deadline) {
+  return replyQueue.runIfIdle(context.key, async isUncontended => {
+    await syncTabPolicy(context, signal);
+    const tab = await providerChatTabById(context.adapter, source.id);
+    if (!tab || tab.url !== source.url || tab.status !== "complete") return false;
+    const status = await providerTabStatus(tab);
+    throwIfSyncCancelled(signal);
+    if (!missingShopeeList(status, context.account.provider_account_id)
+      || Date.now() >= deadline || !isUncontended() || activeProviderSendAccounts.has(context.key)) return false;
+    if (status.safe_to_reload !== true) throw shopeeSyncError("reload_blocked", "Check Shopee for unsent drafts before retrying.");
+    control.reloadUrl = tab.url;
+    await chrome.tabs.reload(tab.id);
+    await recordLog("info", "sync", "list_reload", "Reloaded Shopee to recover the conversation list.", {
+      provider: "shopee", provider_account_id: context.account.provider_account_id, tab_id: tab.id,
+    });
+    return true;
+  });
+}
+
 // Manual Sync keeps its freshly verified account scope, but may use a ready peer tab.
-async function manualSyncTab(context, sourceTabId, { shared_session = false, verified_context, signal } = {}) {
+async function manualSyncTab(context, sourceTabId, { shared_session = false, verified_context, signal, control } = {}) {
   const adapter = context.adapter;
   const source = await providerChatTabById(adapter, sourceTabId);
   if (!source) {
@@ -3712,8 +3753,8 @@ async function manualSyncTab(context, sourceTabId, { shared_session = false, ver
   if (ready) return ready;
   if (adapter.id !== "shopee") throw new Error("Open this account's chat, then try Sync.");
 
-  const refreshed = await waitForShopeeSyncTab(context, source, signal);
-  if (sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
+  const refreshed = await waitForShopeeSyncTab(context, source, signal, control);
+  if (control?.reloadUrl !== null && sourceContext !== providerTabContext(source, adapter.id)) throw syncCancelledError();
   // A status probe is only a hint. Repeat the full identity and policy checks.
   const recovered = await selectSyncTab(context, refreshed, source, shared_session, signal);
   if (!recovered) throw shopeeSyncError("tab_unready", "Refresh Shopee and retry Sync.");
@@ -4610,7 +4651,7 @@ function requestAccountSync(context, trigger, options = {}) {
       try {
         selection = trigger === "manual" && options.allow_tab_fallback === true
           ? await manualSyncTab(context, options.tab_id, { shared_session: control.sharedSession,
-            verified_context: options.verified_context, signal })
+            verified_context: options.verified_context, signal, control })
           : { tab: await exactProviderAccountTab(context, options.tab_id, { shared_session: control.sharedSession }) };
       } catch (error) {
         // The popup may close before preparation finishes. Save only the reason for this shop.

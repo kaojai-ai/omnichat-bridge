@@ -128,6 +128,7 @@ function contentBridge(pathname = "/new-webchat/conversations", { localConsent =
   };
 
   return {
+    document: context.document,
     invalidateRuntime({ retainChannel = false } = {}) {
       if (retainChannel) {
         context.chrome.runtime.id = undefined;
@@ -1359,4 +1360,32 @@ test("LINE account denial updates scoped readiness without replacing the shared 
     && message.provider_account_id === "@one" && message.denied === true));
   assert.ok(bridge.runtimeMessages.some(message => message.type === "send_readiness_changed"));
   assert.equal(bridge.runtimeMessages.some(message => message.reason === "session_changed"), false);
+});
+
+test("Shopee missing-list probe reports draft safety without exposing draft text", async () => {
+  const bridge = contentBridge();
+  const field = { contains: element => element === field, querySelector: () => null, closest: () => null };
+  bridge.document.querySelectorAll = selector => selector.includes("textarea") ? [field] : [];
+  for (const mode of ["empty", "typing", "draft", "attachment", "search"]) {
+    bridge.document.activeElement = mode === "typing" ? field : null;
+    field.type = mode === "search" ? "search" : "text";
+    field.value = ["draft", "search"].includes(mode) ? "private draft" : "";
+    field.files = mode === "attachment" ? [{}] : [];
+    const pending = bridge.sendCommand({ type: "get_provider_status_v3" });
+    const request = bridge.runtimeMessages.findLast(message => message.type === "check_provider_status_v3");
+    await bridge.providerEvent({ type: "provider_status", request_id: request.request_id, list_ready: false });
+    const status = await pending;
+    assert.equal(status.safe_to_reload, mode === "empty" || mode === "search");
+    assert.ok(!JSON.stringify(status).includes("private draft"));
+  }
+});
+
+test("Shopee reports draft safety when realtime disconnects with both templates ready", async () => {
+  const bridge = contentBridge();
+  bridge.document.querySelectorAll = () => [];
+  const pending = bridge.sendCommand({ type: "get_provider_status_v3" });
+  const request = bridge.runtimeMessages.findLast(message => message.type === "check_provider_status_v3");
+  await bridge.providerEvent({ type: "provider_status", request_id: request.request_id,
+    list_ready: true, history_ready: true, realtime_connected: false, capabilities: { message_recovery: true } });
+  assert.equal((await pending).safe_to_reload, true);
 });

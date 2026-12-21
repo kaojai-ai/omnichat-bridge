@@ -1363,6 +1363,21 @@
     }
   };
 
+  // Report only a boolean. Never send draft contents to the service worker.
+  function safeToReloadChat() {
+    if (!document.querySelectorAll) return false;
+    for (const panel of document.querySelectorAll("iframe, [role=dialog]")) {
+      if (panel.getClientRects().length) return false;
+    }
+    for (const field of document.querySelectorAll('textarea, input:not([type=hidden]), [contenteditable]:not([contenteditable=false]), [role=textbox]')) {
+      if (field.contains(document.activeElement) || field.files?.length) return false;
+      if (field.type === "search" || field.closest('[role="search"], [role="searchbox"]')) continue;
+      if (field.tagName === "INPUT" && !["text", "file"].includes(field.type)) continue;
+      if (field.value || field.textContent?.trim() || field.querySelector("img, video, audio")) return false;
+    }
+    return true;
+  }
+
   function providerStatusSnapshot() {
     return {
       ok: true,
@@ -1376,6 +1391,8 @@
       surface_ready: providerSurfaceReady,
       send_verified_at: sendVerifiedAt,
       ...providerReadinessDetails,
+      ...(providerAdapter.id === "shopee"
+        ? { safe_to_reload: safeToReloadChat() } : {}),
       capabilities: { ...providerCapabilities },
       realtime_transport: providerRealtimeTransport,
       chat_open: providerChatOpen,
