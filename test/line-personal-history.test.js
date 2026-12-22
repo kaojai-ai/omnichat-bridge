@@ -15,10 +15,14 @@ test("history reports progress before crossing the idle deadline in a busy conve
     personalCommandClient: () => ({ talk: {
       getMessageBoxes: async () => [{ id: "synthetic group", lastMessages: [1, 2, 3, 4] }],
     } }),
-    queue: async () => {
-      clock += 17_000;
-      assert.ok(clock - lastProgress < 60_000, "history idle timer expired despite completed work");
-      return true;
+    queue: async (_value, page, method, signal, progress) => {
+      assert.equal(method, "history_recovery");
+      for (const item of page) {
+        clock += 17_000;
+        assert.ok(clock - lastProgress < 60_000, "history idle timer expired despite completed work");
+        progress();
+      }
+      return page.length;
     },
     port: { postMessage() { progress.push(clock); lastProgress = clock; } },
   });

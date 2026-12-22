@@ -1,10 +1,11 @@
+import { forwardMessages } from "./lib/line-personal-forward.js";
 import { LINE_PERSONAL_ORIGINS } from "./lib/line-personal.js";
 import { permissionPatterns } from "./lib/permission-patterns.js";
 import { initializeConnectionPage } from "./lib/connection-page.js";
 import { BaseClient } from "@evex-dev/linejs/base";
 import QRCode from "qrcode";
 import { createBrowserFetch } from "./lib/line-personal-fetch.js";
-import { clearPersonalSessions, personalSessionStorage } from "./lib/line-personal-storage.js";
+import { accountPaused, setAccountPaused, clearPersonalSessions, personalSessionStorage } from "./lib/line-personal-storage.js";
 import { personalMessage } from "./lib/line-personal-message.js";
 import { uploadPersonalMedia } from "./lib/line-personal-media.js";
 import { OMNICHAT_MEDIA_LIMITS } from "./lib/omnichat-media-upload.js";
@@ -22,6 +23,12 @@ let stopping = false;
 let port;
 let closed = false;
 const receipts = new Map();
+const pauseChannel = new BroadcastChannel("omnichat-line-personal-pause");
+pauseChannel.onmessage = ({ data }) => {
+  if (data && session?.base?.profile?.mid === data) {
+    void disconnect({ peerPause: true }).catch(reportStorageFailure);
+  }
+};
 const active = (value) => Boolean(value && session === value && !value.controller.signal.aborted);
 const report = (text, error = false, ready = false, loading = false) => {
   if (ui.status.textContent !== text) ui.status.textContent = text;
@@ -70,10 +77,8 @@ async function account() {
   await chrome.runtime.sendMessage({ type: "accounts_detected", provider: "line_personal", accounts: [result] });
   return { ok: true, accounts: [result] };
 }
-async function queue(value, raw, captureMethod, captureSignal = value.controller.signal) {
+async function prepareMessage(value, raw, captureMethod, captureSignal, config) {
   if (!active(value)) throw new DOMException("Connection stopped", "AbortError");
-  const config = await configured(value);
-  if (!config) throw new Error("ACCOUNT_NOT_CONFIGURED");
   if (raw.from === value.base.profile.mid && value.replyInFlight) await value.replyInFlight;
   const normalized = await personalMessage(value.base, raw, value.base.profile.mid, captureMethod, async (media, kind) => {
     const signal = AbortSignal.any([value.controller.signal, captureSignal, AbortSignal.timeout(20_000)]);
@@ -109,10 +114,41 @@ async function queue(value, raw, captureMethod, captureSignal = value.controller
   if (!message || !active(value)) return;
   const correlation = receipts.get(message.id);
   if (correlation) message.client_message_id = correlation;
-  const result = await chrome.runtime.sendMessage({ type: "queue_messages", provider: "line_personal", messages: [message], flush: true });
-  if (!result?.ok || result.latest_cursor?.message_id !== message.id) throw new Error("MESSAGE_QUEUE_UNAVAILABLE");
-  return true;
+  return message;
 }
+
+async function queue(value, raw, method, signal = value.controller.signal, progress) {
+  const began = Date.now();
+  const config = await configured(value);
+  if (!config) throw new Error("ACCOUNT_NOT_CONFIGURED");
+  return forwardMessages(raw, {
+    signal,
+    progress: () => {
+      if (method === "realtime_socket") value.progress = Date.now();
+      progress?.();
+    },
+    prepare: item => prepareMessage(value, item, method, signal, config),
+    enqueue: async messages => {
+      const current = await configured(value);
+      signal.throwIfAborted();
+      if (!active(value) || !current || current.tenant_id !== config.tenant_id ||
+          current.events_url !== config.events_url || current.api_url !== config.api_url ||
+          current.image_server_url !== config.image_server_url || current.hmac_secret !== config.hmac_secret) {
+        throw new Error("LINE_PERSONAL_SCOPE_CHANGED");
+      }
+      const result = await chrome.runtime.sendMessage({ type: "queue_messages", provider: "line_personal", messages, flush: true });
+      if (result?.ok && method === "realtime_socket") {
+        const newest = Math.max(...messages.map(message => Date.parse(message.event_timestamp)));
+        value.capture = {
+          count: messages.length, newest, pending: result.pending,
+          duration: Date.now() - began, backlog: false,
+        };
+      }
+      return result;
+    },
+  });
+}
+
 function requestLinePersonalAccess() {
   return chrome.permissions.request({ origins: permissionPatterns(LINE_PERSONAL_ORIGINS) });
 }
@@ -171,7 +207,8 @@ function requiresNewLogin(error) {
 function logConnectionFailure(stage, error) {
   void chrome.runtime.sendMessage({
     type: "record_log", area: "provider", level: "warn", event: "personal_connection_failure",
-    details: { provider: "line_personal", stage, http_status: error?.httpStatus },
+    details: { provider: "line_personal", stage, http_status: error?.httpStatus,
+      reason_code: error?.message === "MESSAGE_NORMALIZATION_FAILED" ? "normalization_failed" : undefined },
   }).catch(() => {});
 }
 
@@ -188,7 +225,8 @@ async function poll(value) {
   while (active(value)) {
     let stage = "storage";
     try {
-      if (!await configured(value)) {
+      value.unconfigured = !await configured(value);
+      if (value.unconfigured) {
         report("Connected locally. Copy this account ID into your LINE Personal configuration to enable forwarding.");
         await new Promise((resolve) => setTimeout(resolve, 1_000));
         continue;
@@ -206,20 +244,39 @@ async function poll(value) {
       const response = await value.base.talk.sync({ ...revisions, limit: 100 });
       if (!active(value)) return;
       stage = "poll_batch_persist";
+      const previousRevision = revisions.revision;
       const next = { ...revisions };
       if (response.fullSyncResponse?.nextRevision != null) next.revision = response.fullSyncResponse.nextRevision;
       const operations = response.operationResponse;
       if (operations?.globalEvents?.lastRevision != null) next.globalRev = operations.globalEvents.lastRevision;
       if (operations?.individualEvents?.lastRevision != null) next.individualRev = operations.individualEvents.lastRevision;
+      const batch = [];
       for (const event of operations?.operations ?? []) {
         if (!active(value)) return;
-        if (["RECEIVE_MESSAGE", "SEND_MESSAGE"].includes(event.type) && event.message
-          && (saved || Number(event.message.createdTime) >= value.forwardStartedAt)) await queue(value, event.message, "realtime_socket");
+        if (["RECEIVE_MESSAGE", "SEND_MESSAGE"].includes(event.type)) {
+          const created = Number(event.message?.createdTime);
+          if (!event.message || (!saved && (!Number.isFinite(created) || created <= 0))) {
+            throw new Error("MESSAGE_NORMALIZATION_FAILED");
+          }
+          // Only the first sync deliberately excludes pre-bootstrap history.
+          if (saved || created >= value.forwardStartedAt) batch.push(event.message);
+        }
         if (event.revision != null) next.revision = event.revision;
       }
+      if (batch.length) {
+        if (!failures && !value.stalledSince) value.preparingSince = Date.now();
+        await queue(value, batch, "realtime_socket");
+      }
+      if (!active(value)) return;
       stage = "poll_cursor_save";
       await value.storage.set("syncRevisions", next);
       if (!active(value)) return;
+      if (value.capture) {
+        value.capture.backlog = operations?.operations?.length === 100 && Date.now() - value.capture.newest > 60_000;
+      }
+      value.preparingSince = null;
+      if (batch.length && String(next.revision) === String(previousRevision)) value.stalledSince ??= Date.now();
+      else value.stalledSince = null;
       Object.assign(revisions, next); // Advance only after queue acceptance and durable cursor storage.
       value.ready = true;
       value.lastSuccessfulSyncAt = value.lastSuccess = Date.now();
@@ -227,9 +284,11 @@ async function poll(value) {
       failures = 0;
       changed();
       report("Connected. Incoming messages and replies use your configured server.", false, true);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (batch.length < 100 || value.stalledSince) await new Promise((resolve) => setTimeout(resolve, 250));
     } catch (error) {
       if (!active(value)) return;
+      value.preparingSince = null;
+      value.stalledSince ??= Date.now();
       value.ready = false;
       const loginRequired = stage === "provider_poll" && requiresNewLogin(error);
       failures++;
@@ -270,11 +329,8 @@ async function history(value, signal) {
     if (typeof mid !== "string") continue;
     const messages = box.lastMessages?.length ? box.lastMessages : await reader.talk.getRecentMessagesV2({ messageBoxId: mid, messagesCount: 25 });
     reportProgress();
-    for (const raw of (Array.isArray(messages) ? messages : messages?.messages ?? []).slice(-25)) {
-      signal.throwIfAborted();
-      if (await queue(value, raw, "history_recovery", signal)) recovered++;
-      reportProgress();
-    }
+    const page = (Array.isArray(messages) ? messages : messages?.messages ?? []).slice(-25);
+    recovered += await queue(value, page, "history_recovery", signal, reportProgress);
   }
   const result = { ok: true, recovered, total_conversations: Math.min(conversations.length, 10), completed_conversations: Math.min(conversations.length, 10) };
   return result;
@@ -394,6 +450,14 @@ async function start(value) {
     if (!active(value)) return;
     const profile = base.profile;
     if (!profile?.mid || (scope !== "setup" && profile.mid !== scope)) { await storage.clear(); throw new Error("ACCOUNT_MISMATCH"); }
+    stage = "pause state";
+    if (scope === "setup") await storage.set("recoveryAccount", profile.mid);
+    if (await accountPaused(profile.mid)) {
+      ui.connect.textContent = "Reconnect LINE";
+      report("Paused. Reconnect LINE to resume from the saved checkpoint.");
+      return;
+    }
+    if (!active(value)) return;
     ui["delete-account"].hidden = false;
     value.ready = true; value.lastSuccess = Date.now();
     ui.authorization.hidden = true; ui.pin.textContent = "";
@@ -418,8 +482,8 @@ async function start(value) {
         }
       }
       // QR authorization may already have produced a valid token. Keep it
-      // for transport outages; explicit disconnect and invalid keys still clear.
-      if (stage !== "sync" && !isTransientConnectionError(error)) await storage.clear();
+      // for transport outages. Invalid keys still clear.
+      if (stage !== "sync" && stage !== "pause state" && !isTransientConnectionError(error)) await storage.clear();
       report(connectionFailureMessage(stage, error), true);
     }
   } finally {
@@ -439,6 +503,7 @@ async function runConnection(value) {
         ready: false,
         lastSuccess: 0,
         lastSuccessfulSyncAt: null,
+        stalledSince: value.stalledSince,
         forwardStartedAt: value.forwardStartedAt,
         bootstrapRequested: value.bootstrapRequested,
       };
@@ -456,7 +521,7 @@ async function runConnection(value) {
   }
 }
 
-async function disconnect({ erase = false, revokeConsent = false } = {}) {
+async function disconnect({ erase = false, revokeConsent = false, peerPause = false } = {}) {
   if (stopping && !revokeConsent) return;
   stopping = true;
   const value = session;
@@ -470,6 +535,14 @@ async function disconnect({ erase = false, revokeConsent = false } = {}) {
   ui.connect.disabled = true;
   ui.disconnect.hidden = true;
   try {
+    if (!erase && !revokeConsent && !peerPause) {
+      const id = scope === "setup"
+        ? value?.base?.profile?.mid || await (await personalSessionStorage(scope)).get("recoveryAccount") : scope;
+      if (id) {
+        await setAccountPaused(id, true);
+        pauseChannel.postMessage(id);
+      }
+    }
     await navigator.locks.request(`omnichat-line-personal:${scope}`, async () => {
       if (revokeConsent) {
         await clearPersonalSessions();
@@ -481,7 +554,7 @@ async function disconnect({ erase = false, revokeConsent = false } = {}) {
     });
     ui["delete-account"].hidden = erase || revokeConsent;
     ui.connect.textContent = erase || revokeConsent ? "Connect LINE" : "Reconnect LINE";
-    report(erase || revokeConsent ? "Local LINE account data removed." : "Disconnected. Reconnect LINE to resume polling.");
+    report(erase || revokeConsent ? "Local LINE account data removed." : "Paused. Reconnect LINE to resume from the saved checkpoint.");
   } finally {
     stopping = false;
     ui.connect.hidden = false;
@@ -519,18 +592,20 @@ async function connect({ resume = false } = {}) {
     }
     if (closed || stopping || !await requireConsent()) return;
     const storage = await personalSessionStorage(scope);
+    const owner = scope === "setup" ? await storage.get("recoveryAccount") : scope;
     if (resume) {
-      const paused = await storage.get("paused");
+      const paused = owner ? await accountPaused(owner) : await storage.get("paused");
       const hasSavedAccount = paused || Boolean(await storage.get("authToken")) || Boolean(await storage.get("syncRevisions"));
       if (hasSavedAccount) ui["delete-account"].hidden = false;
       if (paused) {
         ui.connect.textContent = "Reconnect LINE";
-        report("Disconnected. Reconnect to continue from the last polling checkpoint.");
+        report("Paused. Reconnect to continue from the last polling checkpoint.");
         return;
       }
       if (!await storage.get("authToken")) return;
     }
     if (closed || stopping || !await requireConsent()) return;
+    if (!resume && owner) await setAccountPaused(owner, false);
     if (!resume && await storage.get("paused")) await storage.delete("paused");
     if (closed || stopping) return;
 
@@ -559,10 +634,30 @@ ui["delete-account"].addEventListener("click", () => {
 ui.copy.addEventListener("click", () => { if (session?.base?.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
 window.addEventListener("beforeunload", (event) => {
   if (!active(session)) return;
+  if (Date.now() - (session.stalledSince || session.lastSuccessfulSyncAt || started) >= 195_000) return;
   event.preventDefault();
   event.returnValue = true;
 });
 window.addEventListener("pagehide", () => { closed = true; session?.controller.abort(); });
-setInterval(changed, 20_000);
+const started = Date.now();
+function heartbeat() {
+  const capture = session?.capture;
+  const poll = session?.lastSuccessfulSyncAt;
+  const blocked = !active(session) || !ui.authorization.hidden || Boolean(session?.replyInFlight)
+    || session?.unconfigured || ui.status.dataset.state === "error";
+  void chrome.storage.session.set({ ["personalBeat:" + scope]: {
+    tab: tab.id, at: Date.now(), started, blocked: Boolean(blocked), poll: poll ?? null,
+    progress: session?.progress, preparingSince: session?.preparingSince,
+    stalledSince: session?.stalledSince, capture: capture ?? null,
+  } }).catch(() => {});
+  const summary = document.getElementById("personal-progress");
+  summary.textContent = active(session) && poll ? [
+    (capture?.backlog ? "Catching up · " : "") + "Last successful poll " + new Date(poll).toLocaleString(),
+    ...(capture ? ["Latest batch " + capture.count + " messages", "Newest in batch " +
+      new Date(capture.newest).toLocaleString(), "Pending at capture " + capture.pending] : []),
+  ].join(" · ") : "";
+}
+setInterval(() => { changed(); heartbeat(); }, 20_000);
+heartbeat();
 connectPort();
 void connect({ resume: true }).catch(reportStorageFailure);
