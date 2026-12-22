@@ -14,6 +14,15 @@ await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await cp(path.join(root, "extension"), output, { recursive: true });
 
+// Give each release a distinct worker URL, including for unpacked upgrades
+// mounted over an existing profile's extension directory.
+const manifestPath = path.join(output, "manifest.json");
+const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+const worker = `worker-${manifest.version}.js`;
+await writeFile(path.join(output, worker), 'import "./background.js";\n');
+manifest.background.service_worker = worker;
+await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+
 await build({
   absWorkingDir: root,
   entryPoints: ["extension/line-personal-client.js"],

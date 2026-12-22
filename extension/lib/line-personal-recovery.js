@@ -20,7 +20,9 @@ export function recoveryDecision({ saved, pages, beat, now }) {
   if (!beat || beat.tab !== pages[0].tabId || now - beat.at > 100_000) return "silent";
   if (beat.blocked) return "attention";
   if (beat.stalledSince && now - beat.stalledSince >= 195_000) return "stale";
-  if (beat.poll && now - beat.poll <= 195_000) {
+  // A 180s long poll may have finished since the latest 20s heartbeat.
+  // Judge poll age when sampled. Heartbeat silence is checked separately.
+  if (beat.poll && beat.at - beat.poll <= 195_000) {
     return beat.capture?.backlog ? "catching_up" : "healthy";
   }
   if (now - beat.started < 195_000) return "working";
@@ -60,7 +62,7 @@ export async function monitorPersonal(accounts, log, enabled, read = savedSessio
     const changed = state !== prior.state;
     const incident = {
       state, since: changed ? now : prior.since,
-      trace: prior.trace || crypto.randomUUID(),
+      trace: beat?.trace || prior.trace || crypto.randomUUID(),
       attempts: prior.attempts || 0, next: prior.next || 0, reported: prior.reported,
     };
     const report = async (event, level) => {

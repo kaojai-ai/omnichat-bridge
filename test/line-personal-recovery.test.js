@@ -10,6 +10,8 @@ test("distinguishes quiet polls, active catchup, silent clients and interactive 
   const now = 500_000;
   const decide = beat => recoveryDecision({ saved, pages: [page], beat: { tab: 9, at: now, started: 0, ...beat }, now });
   assert.equal(decide({ poll: now }), "healthy");
+  assert.equal(decide({ poll: now - 198_000, at: now - 18_000 }), "healthy");
+  assert.equal(decide({ poll: now - 218_000, at: now - 18_000 }), "stale");
   assert.equal(decide({ poll: 1, progress: now }), "stale");
   assert.equal(decide({ poll: 1, progress: now, preparingSince: now - 210_000 }), "working");
   assert.equal(recoveryDecision({ saved, pages: [page], now: 900_000, beat: { tab: 9, at: 900_000, started: 1, preparingSince: 2, progress: 899_999 } }), "stale");

@@ -78,7 +78,7 @@ chrome.runtime.onConnect?.addListener((port) => {
         if (!adapter.matchesUrl(tab.url) || (port.sender?.tab?.id && port.sender.tab.id !== tab.id)) return port.disconnect();
         tabId = tab.id;
         disposed = providerMessenger.attach(tabId, port);
-        port.postMessage({ kind: "provider_registered" });
+        port.postMessage({ kind: "provider_registered", batch_ack: true });
       }).catch(() => port.disconnect());
     }
     if (message?.kind === "provider_state_changed" && tabId !== null) {
