@@ -10,7 +10,10 @@ test("distinguishes quiet polls, active catchup, silent clients and interactive 
   const now = 500_000;
   const decide = beat => recoveryDecision({ saved, pages: [page], beat: { tab: 9, at: now, started: 0, ...beat }, now });
   assert.equal(decide({ poll: now }), "healthy");
-  assert.equal(decide({ poll: 1, progress: now }), "working");
+  assert.equal(decide({ poll: 1, progress: now }), "stale");
+  assert.equal(decide({ poll: 1, progress: now, preparingSince: now - 210_000 }), "working");
+  assert.equal(recoveryDecision({ saved, pages: [page], now: 900_000, beat: { tab: 9, at: 900_000, started: 1, preparingSince: 2, progress: 899_999 } }), "stale");
+  assert.equal(decide({ poll: now, progress: now, stalledSince: 1 }), "stale");
   assert.equal(decide({ poll: 1 }), "stale");
   assert.equal(decide({ at: 1 }), "silent");
   assert.equal(decide({ blocked: true }), "attention");
@@ -28,7 +31,7 @@ test("missing setup tab recovers once, respects pause, and correlates the succes
   };
   const log = async (level, area, event, message, details) => events.push({ event, details });
   const tick = (state = saved, allow = true) => monitorPersonal([account], log, async () => allow,
-    async scope => scope === "setup" ? state : {});
+    async scope => scope === "setup" ? state : {}, async () => Boolean(state.paused));
   await tick({ ...saved, paused: true });
   await tick({}, true);
   await tick(saved, false);
@@ -62,6 +65,24 @@ test("a signed-in scoped session uses its own URL and a paused peer stays closed
   };
   const peer = { provider_account_id: "u" + "2".repeat(32) };
   await monitorPersonal([account, peer], async () => {}, async () => true, async scope =>
-    scope === peer.provider_account_id ? { ...saved, paused: true } : saved);
+    scope === peer.provider_account_id ? { ...saved, paused: true } : saved, async id => id === peer.provider_account_id);
   assert.deepEqual(opened, [page.documentUrl + "?account=" + account.provider_account_id]);
+});
+
+test("a paused setup owner suppresses a signed-in account tab, including pause during repair", async t => {
+  const priorChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = priorChrome; });
+  globalThis.chrome = {
+    runtime: { getURL: () => page.documentUrl, getContexts: async () => [] },
+    storage: { session: { get: async () => ({}), set: async () => {} } },
+    tabs: { create: assert.fail, reload: assert.fail },
+  };
+  const read = async scope => scope === "setup" ? { ...saved, owner: account.provider_account_id, paused: true } : saved;
+  const events = [];
+  for (const initial of [true, false]) {
+    let paused = initial;
+    await monitorPersonal([account], async (_, area, event) => events.push(event),
+      async () => { paused = true; return true; }, read, async () => paused);
+  }
+  assert.deepEqual(events, ["personal_paused", "personal_missing"]);
 });

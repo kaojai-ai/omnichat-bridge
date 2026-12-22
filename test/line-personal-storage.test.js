@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { personalSessionStorage } from "../extension/lib/line-personal-storage.js";
+import { accountPaused, setAccountPaused, personalSessionStorage } from "../extension/lib/line-personal-storage.js";
 
 function sessionArea(initial = {}) {
   const values = structuredClone(initial);
@@ -93,4 +93,21 @@ test("missing session storage or failed trusted-context restriction fails closed
     async get() { read = true; return {}; },
   }), /Synthetic access restriction failure/);
   assert.equal(read, false);
+});
+
+test("account pause spans both login scopes and survives credential writes and explicit resume", async () => {
+  const area = sessionArea();
+  const open = scope => personalSessionStorage(scope, area);
+  const setup = await open("setup");
+  const scoped = await open("a");
+  await setup.set("recoveryAccount", "a");
+  await setup.set("paused", true);
+  await scoped.set("authToken", "fixture");
+  assert.equal(await accountPaused("a", open), true);
+  assert.equal(await accountPaused("b", open), false);
+  await setAccountPaused("a", false, open);
+  assert.equal(await accountPaused("a", open), false);
+  await setAccountPaused("a", true, open);
+  await scoped.set("syncRevisions", { revision: 42 });
+  assert.equal(await accountPaused("a", open), true);
 });

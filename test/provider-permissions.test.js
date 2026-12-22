@@ -139,6 +139,8 @@ test("Disconnect preserves the LINE checkpoint and deletion clears the current a
   const ui = { account: {}, authorization: {}, pin: {}, connect: {}, disconnect: {}, "delete-account": {} };
   const context = vm.createContext({
     session: { controller }, stopping: false, scope: "current", ui,
+    setAccountPaused: async (id, paused) => { assert.equal(id, "current"); assert.equal(paused, true); },
+    pauseChannel: { postMessage: id => assert.equal(id, "current") },
     changed() {}, report() {}, receipts: new Map(),
     navigator: { locks: { request: async (_key, callback) => callback() } },
     personalSessionStorage: async (scope) => ({

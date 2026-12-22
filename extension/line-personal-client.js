@@ -5,7 +5,7 @@ import { initializeConnectionPage } from "./lib/connection-page.js";
 import { BaseClient } from "@evex-dev/linejs/base";
 import QRCode from "qrcode";
 import { createBrowserFetch } from "./lib/line-personal-fetch.js";
-import { clearPersonalSessions, personalSessionStorage } from "./lib/line-personal-storage.js";
+import { accountPaused, setAccountPaused, clearPersonalSessions, personalSessionStorage } from "./lib/line-personal-storage.js";
 import { personalMessage } from "./lib/line-personal-message.js";
 import { uploadPersonalMedia } from "./lib/line-personal-media.js";
 import { OMNICHAT_MEDIA_LIMITS } from "./lib/omnichat-media-upload.js";
@@ -23,6 +23,12 @@ let stopping = false;
 let port;
 let closed = false;
 const receipts = new Map();
+const pauseChannel = new BroadcastChannel("omnichat-line-personal-pause");
+pauseChannel.onmessage = ({ data }) => {
+  if (data && session?.base?.profile?.mid === data) {
+    void disconnect({ peerPause: true }).catch(reportStorageFailure);
+  }
+};
 const active = (value) => Boolean(value && session === value && !value.controller.signal.aborted);
 const report = (text, error = false, ready = false, loading = false) => {
   if (ui.status.textContent !== text) ui.status.textContent = text;
@@ -201,7 +207,8 @@ function requiresNewLogin(error) {
 function logConnectionFailure(stage, error) {
   void chrome.runtime.sendMessage({
     type: "record_log", area: "provider", level: "warn", event: "personal_connection_failure",
-    details: { provider: "line_personal", stage, http_status: error?.httpStatus },
+    details: { provider: "line_personal", stage, http_status: error?.httpStatus,
+      reason_code: error?.message === "MESSAGE_NORMALIZATION_FAILED" ? "normalization_failed" : undefined },
   }).catch(() => {});
 }
 
@@ -246,11 +253,20 @@ async function poll(value) {
       const batch = [];
       for (const event of operations?.operations ?? []) {
         if (!active(value)) return;
-        if (["RECEIVE_MESSAGE", "SEND_MESSAGE"].includes(event.type) && event.message
-          && (saved || Number(event.message.createdTime) >= value.forwardStartedAt)) batch.push(event.message);
+        if (["RECEIVE_MESSAGE", "SEND_MESSAGE"].includes(event.type)) {
+          const created = Number(event.message?.createdTime);
+          if (!event.message || (!saved && (!Number.isFinite(created) || created <= 0))) {
+            throw new Error("MESSAGE_NORMALIZATION_FAILED");
+          }
+          // Only the first sync deliberately excludes pre-bootstrap history.
+          if (saved || created >= value.forwardStartedAt) batch.push(event.message);
+        }
         if (event.revision != null) next.revision = event.revision;
       }
-      if (batch.length) await queue(value, batch, "realtime_socket");
+      if (batch.length) {
+        if (!failures && !value.stalledSince) value.preparingSince = Date.now();
+        await queue(value, batch, "realtime_socket");
+      }
       if (!active(value)) return;
       stage = "poll_cursor_save";
       await value.storage.set("syncRevisions", next);
@@ -258,6 +274,9 @@ async function poll(value) {
       if (value.capture) {
         value.capture.backlog = operations?.operations?.length === 100 && Date.now() - value.capture.newest > 60_000;
       }
+      value.preparingSince = null;
+      if (batch.length && String(next.revision) === String(previousRevision)) value.stalledSince ??= Date.now();
+      else value.stalledSince = null;
       Object.assign(revisions, next); // Advance only after queue acceptance and durable cursor storage.
       value.ready = true;
       value.lastSuccessfulSyncAt = value.lastSuccess = Date.now();
@@ -265,9 +284,11 @@ async function poll(value) {
       failures = 0;
       changed();
       report("Connected. Incoming messages and replies use your configured server.", false, true);
-      if (batch.length < 100 || next.revision === previousRevision) await new Promise((resolve) => setTimeout(resolve, 250));
+      if (batch.length < 100 || value.stalledSince) await new Promise((resolve) => setTimeout(resolve, 250));
     } catch (error) {
       if (!active(value)) return;
+      value.preparingSince = null;
+      value.stalledSince ??= Date.now();
       value.ready = false;
       const loginRequired = stage === "provider_poll" && requiresNewLogin(error);
       failures++;
@@ -429,7 +450,13 @@ async function start(value) {
     if (!active(value)) return;
     const profile = base.profile;
     if (!profile?.mid || (scope !== "setup" && profile.mid !== scope)) { await storage.clear(); throw new Error("ACCOUNT_MISMATCH"); }
+    stage = "pause state";
     if (scope === "setup") await storage.set("recoveryAccount", profile.mid);
+    if (await accountPaused(profile.mid)) {
+      ui.connect.textContent = "Reconnect LINE";
+      report("Paused. Reconnect LINE to resume from the saved checkpoint.");
+      return;
+    }
     if (!active(value)) return;
     ui["delete-account"].hidden = false;
     value.ready = true; value.lastSuccess = Date.now();
@@ -456,7 +483,7 @@ async function start(value) {
       }
       // QR authorization may already have produced a valid token. Keep it
       // for transport outages. Invalid keys still clear.
-      if (stage !== "sync" && !isTransientConnectionError(error)) await storage.clear();
+      if (stage !== "sync" && stage !== "pause state" && !isTransientConnectionError(error)) await storage.clear();
       report(connectionFailureMessage(stage, error), true);
     }
   } finally {
@@ -476,6 +503,7 @@ async function runConnection(value) {
         ready: false,
         lastSuccess: 0,
         lastSuccessfulSyncAt: null,
+        stalledSince: value.stalledSince,
         forwardStartedAt: value.forwardStartedAt,
         bootstrapRequested: value.bootstrapRequested,
       };
@@ -493,7 +521,7 @@ async function runConnection(value) {
   }
 }
 
-async function disconnect({ erase = false, revokeConsent = false } = {}) {
+async function disconnect({ erase = false, revokeConsent = false, peerPause = false } = {}) {
   if (stopping && !revokeConsent) return;
   stopping = true;
   const value = session;
@@ -507,6 +535,14 @@ async function disconnect({ erase = false, revokeConsent = false } = {}) {
   ui.connect.disabled = true;
   ui.disconnect.hidden = true;
   try {
+    if (!erase && !revokeConsent && !peerPause) {
+      const id = scope === "setup"
+        ? value?.base?.profile?.mid || await (await personalSessionStorage(scope)).get("recoveryAccount") : scope;
+      if (id) {
+        await setAccountPaused(id, true);
+        pauseChannel.postMessage(id);
+      }
+    }
     await navigator.locks.request(`omnichat-line-personal:${scope}`, async () => {
       if (revokeConsent) {
         await clearPersonalSessions();
@@ -556,8 +592,9 @@ async function connect({ resume = false } = {}) {
     }
     if (closed || stopping || !await requireConsent()) return;
     const storage = await personalSessionStorage(scope);
+    const owner = scope === "setup" ? await storage.get("recoveryAccount") : scope;
     if (resume) {
-      const paused = await storage.get("paused");
+      const paused = owner ? await accountPaused(owner) : await storage.get("paused");
       const hasSavedAccount = paused || Boolean(await storage.get("authToken")) || Boolean(await storage.get("syncRevisions"));
       if (hasSavedAccount) ui["delete-account"].hidden = false;
       if (paused) {
@@ -568,6 +605,7 @@ async function connect({ resume = false } = {}) {
       if (!await storage.get("authToken")) return;
     }
     if (closed || stopping || !await requireConsent()) return;
+    if (!resume && owner) await setAccountPaused(owner, false);
     if (!resume && await storage.get("paused")) await storage.delete("paused");
     if (closed || stopping) return;
 
@@ -596,7 +634,7 @@ ui["delete-account"].addEventListener("click", () => {
 ui.copy.addEventListener("click", () => { if (session?.base?.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
 window.addEventListener("beforeunload", (event) => {
   if (!active(session)) return;
-  if (Date.now() - Math.max(session.progress || 0, session.lastSuccess || started) > 195_000) return;
+  if (Date.now() - (session.stalledSince || session.lastSuccessfulSyncAt || started) >= 195_000) return;
   event.preventDefault();
   event.returnValue = true;
 });
@@ -609,7 +647,8 @@ function heartbeat() {
     || session?.unconfigured || ui.status.dataset.state === "error";
   void chrome.storage.session.set({ ["personalBeat:" + scope]: {
     tab: tab.id, at: Date.now(), started, blocked: Boolean(blocked), poll: poll ?? null,
-    progress: Math.max(session?.progress || 0, poll || started), capture: capture ?? null,
+    progress: session?.progress, preparingSince: session?.preparingSince,
+    stalledSince: session?.stalledSince, capture: capture ?? null,
   } }).catch(() => {});
   const summary = document.getElementById("personal-progress");
   summary.textContent = active(session) && poll ? [

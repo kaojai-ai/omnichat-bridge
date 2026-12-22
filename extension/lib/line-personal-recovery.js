@@ -1,4 +1,4 @@
-import { personalSessionStorage } from "./line-personal-storage.js";
+import { accountPaused, personalSessionStorage } from "./line-personal-storage.js";
 
 const minute = 60_000;
 
@@ -19,15 +19,19 @@ export function recoveryDecision({ saved, pages, beat, now }) {
   if (pages.length !== 1) return "multiple_tabs";
   if (!beat || beat.tab !== pages[0].tabId || now - beat.at > 100_000) return "silent";
   if (beat.blocked) return "attention";
+  if (beat.stalledSince && now - beat.stalledSince >= 195_000) return "stale";
   if (beat.poll && now - beat.poll <= 195_000) {
     return beat.capture?.backlog ? "catching_up" : "healthy";
   }
-  if (now - (beat.progress || beat.started) < 195_000) return "working";
+  if (now - beat.started < 195_000) return "working";
+  // A single slow media page gets bounded grace. Retries cannot renew it.
+  if (beat.preparingSince && now - beat.preparingSince < 600_000 &&
+      now - beat.progress < 195_000) return "working";
   return "stale";
 }
 
 // Called by the existing serialized provider alarm, also on browser startup.
-export async function monitorPersonal(accounts, log, enabled, read = savedSession) {
+export async function monitorPersonal(accounts, log, enabled, read = savedSession, paused = accountPaused) {
   if (!accounts.length) return;
   const setup = await read("setup");
   for (const account of accounts) {
@@ -35,10 +39,12 @@ export async function monitorPersonal(accounts, log, enabled, read = savedSessio
     const scoped = await read(id);
     // Before 1.0.29 setup sessions lacked an owner. Only infer the setup
     // page for a single account. The client still verifies the LINE profile.
-    const useSetup = !scoped.signedIn && !scoped.paused && (setup.owner === id ||
+    const useSetup = !scoped.signedIn && (setup.owner === id ||
       (!setup.owner && accounts.length === 1 && (setup.signedIn || setup.paused)));
     const scope = useSetup ? "setup" : id;
-    const saved = useSetup ? setup : scoped;
+    const selected = useSetup ? setup : scoped;
+    const saved = { ...selected, paused: await paused(id) ||
+      (!setup.owner && accounts.length === 1 && setup.paused) };
     const url = chrome.runtime.getURL("line-personal.html");
     const target = useSetup ? url : url + "?account=" + encodeURIComponent(id);
     const find = async () => (await chrome.runtime.getContexts({ contextTypes: ["TAB"] }))
@@ -63,6 +69,7 @@ export async function monitorPersonal(accounts, log, enabled, read = savedSessio
         previous: prior.state || "initial", attempts: incident.attempts,
         elapsed_ms: now - incident.since, tab_count: pages.length,
         poll_age_ms: beat?.poll ? now - beat.poll : null,
+        stalled_ms: beat?.stalledSince ? now - beat.stalledSince : null,
         batch_size: beat?.capture?.count, capture_ms: beat?.capture?.duration, pending_at_capture: beat?.capture?.pending,
         capture_age_ms: beat?.capture?.newest ? now - beat.capture.newest : null,
       });
@@ -78,7 +85,8 @@ export async function monitorPersonal(accounts, log, enabled, read = savedSessio
     if (repair && now >= incident.next && await enabled(id)) {
       const current = await read(scope);
       const latest = await find();
-      if (!current.paused && current.signedIn && current.owner === saved.owner &&
+      if (!await paused(id) && !(useSetup && !current.owner && current.paused) &&
+          current.signedIn && current.owner === saved.owner &&
           (state === "missing" ? !latest.length :
             latest.length === 1 && latest[0].documentId === pages[0].documentId)) {
         incident.attempts++;

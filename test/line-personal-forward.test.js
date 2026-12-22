@@ -37,3 +37,13 @@ test("a partial capture or cancellation cannot acknowledge the poll", async () =
     enqueue: assert.fail,
   }), { name: "AbortError" });
 });
+
+test("a missing normalized message fails the entire page before any queue write", async () => {
+  for (const raw of [[1, null], [null], [1, 2, 3, 4, undefined]]) {
+    await assert.rejects(forwardMessages(raw, {
+      signal: new AbortController().signal,
+      prepare: async item => item,
+      enqueue: assert.fail,
+    }), /MESSAGE_NORMALIZATION_FAILED/);
+  }
+});

@@ -9,7 +9,11 @@ export async function forwardMessages(raw, { prepare, enqueue, signal, progress 
       progress?.();
       return message;
     }));
-    messages.push(...group.filter(Boolean));
+    signal.throwIfAborted();
+    // The caller has already excluded non-message operations. A missing
+    // normalized message must never shorten the expected acknowledgement.
+    if (group.some(message => !message)) throw new Error("MESSAGE_NORMALIZATION_FAILED");
+    messages.push(...group);
   }
   signal.throwIfAborted();
   if (!messages.length) return 0;

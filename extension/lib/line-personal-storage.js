@@ -63,3 +63,19 @@ export async function personalSessionStorage(scope, area = persistentSessionArea
     async getAll() { await writes; return { ...values }; },
   };
 }
+
+// A verified account can be opened via setup or ?account=. Store explicit
+// decisions separately so SDK writes to either credential snapshot cannot
+// overwrite them. Before the first decision, honor both legacy pause flags.
+export async function accountPaused(id, open = personalSessionStorage) {
+  const decision = await (await open("pause:" + id)).get("paused");
+  if (typeof decision === "boolean") return decision;
+  const scoped = await open(id);
+  if (await scoped.get("paused")) return true;
+  const setup = await open("setup");
+  return await setup.get("recoveryAccount") === id && Boolean(await setup.get("paused"));
+}
+
+export async function setAccountPaused(id, paused, open = personalSessionStorage) {
+  await (await open("pause:" + id)).set("paused", paused);
+}
