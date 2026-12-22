@@ -20,7 +20,10 @@ version = manifest["version"]
 if (manifest.get("name") != "Omnichat Bridge" or not re.fullmatch(r"\d+\.\d+\.\d+", version)
     or manifest.get("options_page") != "line-personal.html"):
     sys.exit("Unexpected extension")
-for name in ("background.js", "line-personal.html", "line-personal-client.js",
+worker = manifest.get("background", {}).get("service_worker")
+if worker != f"worker-{version}.js":
+    sys.exit("Expected the versioned worker from pnpm build")
+for name in (worker, "background.js", "line-personal.html", "line-personal-client.js",
              "LINE_PERSONAL_THIRD_PARTY_NOTICES.txt", "lib/line-personal-recovery.js",
              "lib/line-personal-forward.js"):
     if not (root / name).is_file():
@@ -70,6 +73,7 @@ version=$(check_build "$src")
 systemctl show "$unit" -p ExecStart --value | grep -F -- "--load-extension=$base " >/dev/null || fail "Unexpected extension path"
 systemctl is-enabled --quiet "$unit" || fail "Enable the dedicated service at boot first"
 [[ ! -e $dir/66-porjai-line-guard.conf ]] || fail "Remove the earlier prototype mount before installation"
+backup=
 if [[ -f $drop ]]; then
   previous=$(sed -n 's|^BindReadOnlyPaths=\(/opt/porjai-line-[0-9.]*\.[A-Za-z0-9]*\):.*|\1|p' "$drop")
   if [[ -d $previous ]] && diff -qr "$src" "$previous" >/dev/null; then
@@ -77,7 +81,9 @@ if [[ -f $drop ]]; then
     status
     exit
   fi
-  fail "Roll back the previous managed build before switching releases"
+  [[ -d $previous && -f $previous/manifest.json ]] || fail "Cannot locate previous managed build"
+  backup=$(mktemp "$dir/line-personal.previous.XXXXXXXX")
+  cp -p "$drop" "$backup"
 fi
 target=$(mktemp -d "/opt/porjai-line-$version.XXXXXXXX")
 cp -R --no-preserve=ownership,mode -- "$src/." "$target/"
@@ -91,8 +97,13 @@ mv "$tmp" "$drop"
 if ! ( set -e; systemctl daemon-reload && systemctl restart "$unit" && sleep 7 &&
   systemctl is-active --quiet "$unit" &&
   pid=$(systemctl show "$unit" -p MainPID --value) &&
+  cmp "$target/worker-$version.js" "/proc/$pid/root$base/worker-$version.js" &&
   cmp "$target/background.js" "/proc/$pid/root$base/background.js" ); then
-  mv "$drop" "$tmp"
+  if [[ -n $backup ]]; then
+    mv "$backup" "$drop"
+  else
+    mv "$drop" "$tmp"
+  fi
   restart
   fail "Activation failed. Restored the original service."
 fi

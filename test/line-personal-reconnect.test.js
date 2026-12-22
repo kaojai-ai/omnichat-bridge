@@ -155,3 +155,23 @@ test("a failed bulk capture replays the same poll before committing its checkpoi
   assert.deepEqual(pages, [[11, 12], [11, 12]]);
   assert.deepEqual(commits, [12]);
 });
+
+test("worker rejects the new diagnostic event, fallback retains sanitized failure context", async () => {
+  const emitted = [];
+  const context = vm.createContext({
+    chrome: { runtime: {
+      getManifest: () => ({ version: "1.0.30" }),
+      sendMessage: async message => { emitted.push(message); return { ok: emitted.length > 1 }; },
+    } },
+  });
+  vm.runInContext(recovery, context);
+  context.logConnectionFailure("poll_batch_persist", new Error("QUEUE_PROTOCOL_MISMATCH"), 3, "trace-1");
+  await new Promise(setImmediate);
+  assert.deepEqual(emitted.map(m => m.event), ["personal_connection_failure", "recovery_batch_failed"]);
+  const { sanitizeLogDetails } = await import("../extension/lib/logs.js");
+  const details = sanitizeLogDetails(emitted[1].details);
+  assert.equal(details.stage, "poll_batch_persist");
+  assert.equal(details.reason_code, "queue_protocol_mismatch");
+  assert.equal(details.request_id, "trace-1");
+  assert.equal(emitted[1].level, "error");
+});

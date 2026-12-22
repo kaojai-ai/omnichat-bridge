@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { forwardMessages } from "../extension/lib/line-personal-forward.js";
+import { capturePage, forwardMessages } from "../extension/lib/line-personal-forward.js";
 
 test("100 events become one ordered durable capture with bounded preparation", async () => {
   const items = Array.from({ length: 100 }, (_, id) => ({ id }));
@@ -46,4 +46,34 @@ test("a missing normalized message fails the entire page before any queue write"
       enqueue: assert.fail,
     }), /MESSAGE_NORMALIZATION_FAILED/);
   }
+});
+
+test("legacy worker acknowledges each message even when all were already pending", async () => {
+  const messages = [{ id: "a" }, { id: "b" }];
+  const seen = [];
+  const signal = new AbortController().signal;
+  const send = async items => {
+    assert.equal(items.length, 1);
+    seen.push(items[0].id);
+    return { ok: true, queued: 0, pending: 2, latest_cursor: { message_id: items[0].id } };
+  };
+  const count = await forwardMessages(messages, {
+    prepare: async item => item, signal,
+    enqueue: page => capturePage(page, { send, signal, batchAck: false }),
+  });
+  assert.equal(count, 2);
+  assert.deepEqual(seen, ["a", "b"]);
+  await assert.rejects(capturePage(messages, {
+    signal, batchAck: false, send: async () => ({ ok: true, latest_cursor: { message_id: "a" } }),
+  }), /QUEUE_UNAVAILABLE/);
+});
+
+test("a worker losing batch support cannot silently advance a whole page on one cursor", async () => {
+  const messages = [{ id: "a" }, { id: "b" }];
+  const signal = new AbortController().signal;
+  const send = async items => {
+    assert.equal(items.length, 2);
+    return { ok: true, latest_cursor: { message_id: "b" }, queued: 2, pending: 2 };
+  };
+  await assert.rejects(capturePage(messages, { signal, send, batchAck: true }), /PROTOCOL_MISMATCH/);
 });
