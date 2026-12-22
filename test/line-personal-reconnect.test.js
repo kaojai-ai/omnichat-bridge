@@ -123,3 +123,35 @@ for (const manual of [false, true]) {
     assert.equal(context.session, null);
   });
 }
+
+test("a failed bulk capture replays the same poll before committing its checkpoint", async () => {
+  const controller = new AbortController();
+  const revisions = [], pages = [], commits = [];
+  const value = {
+    controller, bootstrapRequested: true,
+    storage: {
+      get: async () => ({ revision: 10 }),
+      set: async (_, next) => { commits.push(next.revision); controller.abort(); },
+    },
+    base: { talk: { sync: async ({ revision }) => {
+      revisions.push(revision);
+      return { operationResponse: { operations: [11, 12].map(id => ({
+        type: "RECEIVE_MESSAGE", revision: id, message: { id },
+      })) } };
+    } } },
+  };
+  const context = vm.createContext({
+    active: () => !controller.signal.aborted, configured: async () => true,
+    changed() {}, report() {}, chrome: { runtime: { sendMessage: async () => {} } },
+    queue: async (_, page) => {
+      pages.push(Array.from(page, m => m.id));
+      if (pages.length === 1) throw new Error("incomplete capture");
+    },
+  });
+  vm.runInContext(recovery, context);
+  context.waitAfterFailure = async () => false;
+  await context.poll(value);
+  assert.deepEqual(revisions, [10, 10]);
+  assert.deepEqual(pages, [[11, 12], [11, 12]]);
+  assert.deepEqual(commits, [12]);
+});

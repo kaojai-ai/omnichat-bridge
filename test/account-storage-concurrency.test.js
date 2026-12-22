@@ -192,7 +192,7 @@ test("realtime after a failed scan cannot advance past unrecovered historical pa
   assert.equal(readAccountState(h.state[STORAGE.pending], a.key).length, 1);
 });
 
-for (const provider of ["shopee", "line_oa"]) {
+for (const provider of ["shopee", "line_oa", "line_personal"]) {
   test(`${provider} accepts unseen messages behind its recovery checkpoint`, async () => {
     const h = harness();
     const a = { key: `${provider}:shop`, account: { provider, provider_account_id: "shop" } };
@@ -211,6 +211,10 @@ for (const provider of ["shopee", "line_oa"]) {
     assert.deepEqual(readAccountState(h.state[STORAGE.scanState], a.key).conversations.conversation, checkpoint);
     const duplicate = await h.runtime.queueMessagesForContext(messages, a, false);
     assert.equal(duplicate.queued, 0);
+    if (provider === "line_personal") {
+      assert.equal(result.accepted, 3);
+      assert.equal(duplicate.accepted, 3);
+    }
     assert.equal(readAccountState(h.state[STORAGE.pending], a.key).length, 3);
   });
 }

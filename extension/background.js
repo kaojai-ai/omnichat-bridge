@@ -1,3 +1,4 @@
+import { monitorPersonal } from "./lib/line-personal-recovery.js";
 import { clearPersonalSessions } from "./lib/line-personal-storage.js";
 import { shopeeRouteKey, pruneShopeeRoutes, readShopeeRoute, isShopeeRouteFresh } from "./lib/shopee-route-cache.js";
 import { createPollingOwner } from "./lib/polling-owner.js";
@@ -2478,6 +2479,23 @@ async function runProviderHealthWatchdogOnce() {
   const allowTabRecovery = stored[STORAGE.unattendedRecovery] === true;
   for (const adapter of providerAdapters.list()) {
     const allProviderContexts = providerRecoveryContexts(contexts, adapter);
+    if (adapter.id === "line_personal") {
+      // Personal owns polling in its extension page. Never start the LINE OA
+      // history controller or create an unscoped tab for a paused session.
+      if (allowTabRecovery) {
+        try {
+          await monitorPersonal(allProviderContexts.map(item => item.account), recordLog, async id => {
+            const latest = await readStorage([STORAGE.config, STORAGE.consent, STORAGE.serverInitialized, STORAGE.unattendedRecovery]);
+            return latest[STORAGE.unattendedRecovery] === true && hasServerInitialized(latest)
+              && hasLocalConsent(latest[STORAGE.consent]) && configuredAccountContexts(latest).some(item =>
+                item.adapter.id === "line_personal" && item.account.provider_account_id === id);
+          });
+        } catch (error) {
+          await recordUnexpected("provider_watchdog", error, { provider: adapter.id });
+        }
+      }
+      continue;
+    }
     const recoveryKeys = [...new Set(allProviderContexts.map(context => providerRecoveryKey(adapter, context.account)))];
     for (const recoveryKey of recoveryKeys) {
       const providerContexts = allProviderContexts.filter(context => providerRecoveryKey(adapter, context.account) === recoveryKey);
@@ -5167,7 +5185,7 @@ async function queueMessagesForContext(messages, context, shouldFlush) {
     if (Object.keys(writes).length) await writeStorage(writes);
     const pendingCount = pending.length + added.length;
     const latestCursor = latestMessageCursor(eligible);
-    return { scopedMessages, added, pendingCount, latestCursor, initialized: hasServerInitialized(stored) };
+    return { scopedMessages, accepted: eligible.length, added, pendingCount, latestCursor, initialized: hasServerInitialized(stored) };
   });
   if (!captured) {
     await recordLog("debug", "queue", "ignored", "Captured messages were ignored because setup is incomplete.", {
@@ -5195,6 +5213,7 @@ async function queueMessagesForContext(messages, context, shouldFlush) {
   return {
     queued: added.length, sent: 0, pending: pendingCount,
     latest_cursor: latestCursor,
+    ...(context.account.provider === "line_personal" ? { accepted: captured.accepted } : {}),
   };
 }
 
@@ -5258,6 +5277,7 @@ async function queueMessages(messages, shouldFlush) {
     sent: results.reduce((total, result) => total + (Number(result.sent) || 0), 0),
     pending: results.reduce((total, result) => total + (Number(result.pending) || 0), 0),
     ...(results.length === 1 ? { latest_cursor: results[0].latest_cursor } : {}),
+    ...(results.length === 1 && results[0].accepted != null ? { accepted: results[0].accepted } : {}),
   };
 }
 

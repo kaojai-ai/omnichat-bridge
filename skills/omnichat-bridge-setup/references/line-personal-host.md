@@ -1,10 +1,46 @@
 # LINE Personal on a dedicated Linux host
 
-1. Run Chrome under an unprivileged service account on a private graphical display. Keep the Chrome profile and extension location stable. Use the host's authenticated viewer to operate that same profile. On Porjai, the live browser is the system unit `porjai-omnichat-chrome.service`. Access its private viewer through the `porjai-omnichat-view` group. Other Chrome profiles on the machine may be test profiles.
-2. Open Bridge **LINE Personal** in that browser. Follow the [pairing and inbox setup guide](line-personal.md) for phone approval, configuration, and verification. Use the existing saved session if it resumes. Leave the LINE tab open after checking the status.
-3. Configure the browser service to restart on exit and open `chrome-extension://<installed-extension-id>/line-personal.html` at startup. Read the ID from the live profile's `chrome://extensions`. Confirm the URL opens the installed bridge before saving the service change. On systemd, use an administrator-managed drop-in. Clear `ExecStart` with `ExecStart=`, then copy the current Chrome command and append the URL. Preserve its existing binary, profile, extension flags, user, and display settings. Validate the effective unit and apply it during an agreed restart window. Confirm the original profile opens the LINE page and resumes. If it asks for a new sign-in, have the user scan the QR privately.
-4. Monitor the time of the most recent successful LINE provider poll when the installed bridge makes that signal available through an authorized health interface. Alert if it goes stale or the provider requires a new sign-in. A running browser only confirms process health. Use a controlled message round trip when verifying delivery with the user.
+## Prepare the browser
 
-## Recover a missing LINE tab
+Use a dedicated, unprivileged user, a persistent profile, a private display and an authenticated viewer. Use an unpacked-extension-capable Chrome for Testing build with its sandbox enabled. Keep the extension path and profile stable across upgrades. Loading a second copy at a different path can create a different ID with independent login storage.
 
-Check the designated service and look at the tab in its private viewer. If Chrome is running on a blank or unrelated page, reopen the installed LINE Personal URL in that profile and allow the saved session to resume. Check **Connected** and the configured server. **Connected locally** means the phone login succeeded and forwarding still needs the matching inbox configuration. If the page says LINE ended the session, use the pairing flow with the user's phone. Keep the profile intact while diagnosing.
+On Porjai use the system unit `porjai-omnichat-chrome.service` and the private viewer available to `porjai-omnichat-view`. Other profiles may be test profiles. Use the [pairing and inbox guide](line-personal.md) to connect the correct account. **Connected locally** still needs matching inbox configuration.
+
+## Upgrade an existing Porjai service
+
+The [provisioning script](../../../scripts/provision-line-personal.sh) targets this existing systemd service, its user `porjai-omnichat` and its extension path `/opt/porjai-omnichat/extension`. It requires Bash, Python 3, coreutils, diffutils and systemd with mount namespace support. Use reviewed source on a trusted host. From the repository root run the following as the development user.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+bash scripts/provision-line-personal.sh check tmp/extension
+bash scripts/provision-line-personal.sh status
+```
+
+The service must already be enabled at boot. Inspect existing drop-ins for conflicting mounts or forced LINE URLs before switching. Pause polling with **Pause sync** if needed. Closing a tab alone does not persist a pause. During an agreed restart window run the command below. It restarts all tabs in the dedicated browser.
+
+```bash
+sudo bash scripts/provision-line-personal.sh install tmp/extension
+```
+
+The script stages a root-owned copy under /opt and installs a service-only read-only bind mount at the existing extension path. It sets restart on exit with a five-second delay. It leaves the original extension and profile in place. It checks the mounted background script and attempts rollback on activation failure. Check the loaded version in chrome://extensions after restart. Before replacing a managed build or to restore the original service, run the following in a restart window. Disabled builds remain on disk for inspection.
+
+```bash
+sudo bash scripts/provision-line-personal.sh rollback
+```
+
+For another Linux host, provision an equivalent supervised service with a fixed profile and extension path. Use the same systemd restart policy. The extension owns opening the saved session at startup and on the minute alarm. A hardcoded startup URL is unnecessary.
+
+## Enable and verify recovery
+
+1. In the dedicated profile open Bridge → LINE Personal. Confirm the account and server, finish initialization and grant LINE access. Select **Recover provider tabs automatically**. This preference covers other configured providers too. Open each existing setup session once after upgrading so Bridge records its verified account. Legacy setup sessions can be inferred only with one configured LINE account.
+2. Verify the authorized log destination and set **Forward Log** to **INFO** in settings. This includes installation-wide diagnostics. Keep exports private. The monitor requires local consent, initialized server settings, enabled account and recovery opt-in. It never grants permissions or scans a QR.
+3. Check the latest successful poll on the page. The latest batch time and pending count describe capture, not confirmed server delivery. With another blank tab open, close the LINE tab. Within approximately one alarm period expect a background tab, then a successful poll. Verify `personal_missing`, `personal_opened` and the first `personal_healthy` or `personal_catching_up` with the same request_id in Logs and at the log receiver. Verify a controlled inbound message and reply with the account owner.
+4. Select **Pause sync** and wait for Paused before closing the page. The saved checkpoint and sign-in survive restarts. Already queued messages can still drain. Verify no automatic reopen for two alarm cycles. To resume, reopen the same LINE page and choose **Reconnect LINE**. **Delete local account** erases that session and checkpoint.
+5. With recovery enabled, a poll older than 195 seconds without preparation progress triggers a reload attempt. Missing page heartbeats get a four-minute grace period after detection. Repairs back off from one to 30 minutes. Avoid duplicate tabs. Resolve `personal_attention` or `personal_login_required` privately in the viewer. A revoked login requires phone approval.
+
+## Diagnose delays and silence
+
+Use request_id to group recovery events. Compare poll_age_ms, capture_age_ms, capture_ms, batch_size and pending_at_capture with delivery failures. A full provider page with messages older than one minute is a catch-up hint. Quiet inboxes can have old messages and fresh polls. Recent history covers up to ten conversations with 25 messages each. Ongoing polling resumes from the saved revision. Both paths use ordered batch capture, with up to four preparations per page in parallel. Failed or incomplete queue acknowledgements leave the poll checkpoint unchanged.
+
+Healthy and catching-up sessions emit INFO approximately every five minutes. Configure an independent receiver alert for missing heartbeats (for example 15 minutes during scheduled operation), sustained catch-up or repeated repair failures. Suppress alerts for planned pauses. A stopped host cannot send its own outage log. Check service status and the private journal with `journalctl -u porjai-omnichat-chrome.service --since '30 minutes ago'`. Never share QR codes, PINs, signing secrets or raw customer data.
