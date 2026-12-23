@@ -63,3 +63,39 @@ test("navigation during verification cannot grant stale ownership", async () => 
   options.verify = async () => { epoch++; return {}; };
   await assert.rejects(createPollingOwner(options).select({ key: "account" }), /No verified/);
 });
+
+test("Shopee keeps a healthy owner, then rechecks a simultaneous routine poll on failover", async () => {
+  const { options, events, stored } = fixture();
+  let connected = true;
+  options.verify = async (_context, tab) => ({ healthy: tab.id === 2 || connected });
+  const owner = createPollingOwner(options);
+  const context = { key: "shop", adapter: { id: "shopee" } };
+  const watchdog = () => owner.select(context, { id: 2 }, status => status.healthy);
+  await owner.select(context, { id: 1 });
+  assert.equal((await watchdog()).tab.id, 1);
+  assert.equal(stored.get("shop").catch_up_at, undefined);
+  connected = false;
+  const routine = owner.select(context, { id: 1 });
+  const recovery = watchdog();
+  assert.equal((await routine).tab.id, 1);
+  const replacement = await recovery;
+  assert.equal(replacement.tab.id, 2);
+  assert.ok(replacement.catchUpAt > 0);
+  const restarted = await createPollingOwner(options).select(context, { id: 1 });
+  assert.equal(restarted.tab.id, 2);
+  assert.equal(restarted.catchUpAt, replacement.catchUpAt);
+  assert.deepEqual(events, ["save:1", "stop:1", "save:2"]);
+});
+
+test("both routine polling and watchdog defer a handover when a reply arrives", async () => {
+  const { options, events, stored, setTabs } = fixture();
+  let idle = true;
+  const owner = createPollingOwner({ ...options, canSwitch: () => idle, beforeHandover: async () => { idle = false; } });
+  const context = { key: "shop" };
+  await owner.select(context, { id: 1 });
+  setTabs([{ id: 2 }]);
+  assert.equal(await owner.select(context, { id: 2 }), false);
+  assert.equal(await owner.select(context, { id: 2 }, () => true), false);
+  assert.equal(stored.get("shop").tab_id, 1);
+  assert.deepEqual(events, ["save:1"]);
+});

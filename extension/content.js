@@ -25,6 +25,8 @@
   let firstUnreadyAt = null;
   const profilesByConversation = new Map();
   const routingByConversation = new Map();
+  const submittedRoutes = new Map();
+  const ROUTE_RECHECK_MS = 5 * 60_000;
   const pendingOutbound = new Map();
   const pendingApiSends = new Map();
   const shopeeSendReceipts = new Map();
@@ -593,20 +595,28 @@
     };
   }
 
+  function rememberRoute(key, accountId, route) {
+    const previous = routingByConversation.get(key);
+    if (previous && Date.parse(route.observed_at) < Date.parse(previous.observed_at)) return false;
+    if (previous?.observed_at !== route.observed_at
+      || Object.keys(route.fields).some(field => route.fields[field] !== previous.fields[field])) {
+      routingByConversation.set(key, { ...route, fields: { ...previous?.fields, ...route.fields } });
+      submittedRoutes.delete(key);
+    }
+    if (providerAdapter.id !== "shopee" || !route.fields.to_id || accountId !== currentProviderAccountId) return false;
+    const now = performance.now();
+    if (now < (submittedRoutes.get(key)?.until ?? 0)) return false;
+    submittedRoutes.set(key, { route, until: now + ROUTE_RECHECK_MS });
+    if (submittedRoutes.size > 1_000) submittedRoutes.delete(submittedRoutes.keys().next().value);
+    return true;
+  }
+
   function handleProfilesDetected(message) {
     const discovered = [];
     for (const profile of message.profiles ?? []) {
       const conversationId = String(profile?.conversation_id ?? "").trim();
       const id = String(profile?.id ?? "").trim();
       if (!conversationId || !id) continue;
-      const route = providerAdapter.normalizeRouting?.(profile.omnichat?.routing);
-      if (route && profile.provider_account_id) {
-        const key = JSON.stringify([profile.provider_account_id, conversationId]);
-        const previous = routingByConversation.get(key);
-        if (!previous || Date.parse(route.observed_at) >= Date.parse(previous.observed_at)) {
-          routingByConversation.set(key, { ...route, fields: { ...previous?.fields, ...route.fields } });
-        }
-      }
       const normalizedProfile = {
         id,
         ...(typeof profile.provider_account_id === "string" && profile.provider_account_id.trim()
@@ -630,16 +640,25 @@
         profilesByConversation.set(key, { ...normalizedProfile, ...previous, ...fields });
         if (profilesByConversation.size > 1_000) profilesByConversation.delete(profilesByConversation.keys().next().value);
       }
-      const persistRoute = providerAdapter.id === "shopee" && route?.fields.to_id
-        && profile.provider_account_id === currentProviderAccountId;
+      const route = providerAdapter.normalizeRouting?.(profile.omnichat?.routing);
+      const persistRoute = route && normalizedProfile.provider_account_id
+        && rememberRoute(key, normalizedProfile.provider_account_id, route);
       if (Object.keys(fields).length || persistRoute) {
         discovered.push({ ...normalizedProfile, ...fields, conversation_id: conversationId,
           ...(persistRoute ? { omnichat: { routing: route } } : {}) });
       }
     }
     for (let index = 0; index < discovered.length; index += 100) {
-      void sendRuntimeMessage({ type: "cache_profiles", provider: providerAdapter.id,
-        profiles: discovered.slice(index, index + 100) });
+      const profiles = discovered.slice(index, index + 100);
+      void sendRuntimeMessage({ type: "cache_profiles", provider: providerAdapter.id, profiles }).then(result => {
+        if (result?.ok && result.routes_cached !== false) return;
+        // A late failure must not invalidate a newer submission for the same shop.
+        for (const profile of profiles) {
+          if (!profile.omnichat) continue;
+          const key = JSON.stringify([profile.provider_account_id, profile.conversation_id]);
+          if (submittedRoutes.get(key)?.route === profile.omnichat.routing) submittedRoutes.delete(key);
+        }
+      });
     }
   }
 
@@ -901,11 +920,25 @@
     }));
   }
 
+  function readinessKey(now) {
+    let polls = lastSuccessfulPollAtByAccount;
+    if (providerAdapter.id === "shopee" && providerSurface === "seller-centre") {
+      // Match the worker’s 60-second freshness window. Keep actual timestamps for probes.
+      const age = now - Date.parse(polls[currentProviderAccountId]);
+      polls = [age >= 0 && age < 60_000, providerChatOpen, providerCheckOutcome, providerCapabilities.message_recovery];
+    }
+    return JSON.stringify([currentProviderAccountId, accountAccessVerified, accessibleAccountIds,
+      accessDeniedAccountIds, providerSurfaceReady, Boolean(sendVerifiedAt), realtimeConnected, polls]);
+  }
+
   function requestResumeSync(reason = "provider_ready") {
     if (!isBridgeActive()) return;
+    const requestedAccountId = currentProviderAccountId;
     clearTimeout(resumeSyncTimer);
     resumeSyncTimer = setTimeout(() => {
       if (!isBridgeActive()) return;
+      if (reason === "poll_resumed" && (requestedAccountId !== currentProviderAccountId
+        || providerSurface !== "seller-centre" || providerChatOpen === false)) return;
       void sendRuntimeMessage({ type: "resume_sync", provider: providerAdapter.id, reason }, (error) => {
         const message = error instanceof Error ? error.message : String(error);
         if (message.includes("Extension context invalidated") || message.includes("Receiving end does not exist")) return;
@@ -1206,9 +1239,8 @@
     } else if (event.data.type === "provider_status") {
       if (providerAdapter.id === "shopee" && event.data.request_id
         && event.data.request_id !== providerStatusRequest?.requestId) return;
-      const previousReadinessState = JSON.stringify([currentProviderAccountId, accountAccessVerified,
-        accessibleAccountIds, accessDeniedAccountIds, providerSurfaceReady,
-        Boolean(sendVerifiedAt), realtimeConnected, lastSuccessfulPollAtByAccount]);
+      const now = Date.now();
+      const previousReadinessState = readinessKey(now);
       const wasSurfaceReady = providerSurfaceReady;
       sendVerifiedAt = typeof event.data.send_verified_at === "string" ? event.data.send_verified_at : null;
       providerCheckOutcome = ["unknown", "failed", "passed"].includes(event.data.provider_check_outcome)
@@ -1229,7 +1261,10 @@
       }
       if (providerAdapter.id === "shopee") {
         const nextAccountId = event.data.current_provider_account_id ?? null;
-        if (nextAccountId !== currentProviderAccountId) realtimeMessageKeys.clear(providerAdapter.id);
+        if (nextAccountId !== currentProviderAccountId) {
+          realtimeMessageKeys.clear(providerAdapter.id);
+          submittedRoutes.clear();
+        }
         currentProviderAccountId = nextAccountId;
       }
       providerSurface = typeof event.data.surface === "string" ? event.data.surface : providerSurface;
@@ -1266,10 +1301,7 @@
       if (realtimeConnected) {
         lastRealtimeConnectedAt = event.data.connected_at ?? lastRealtimeConnectedAt ?? new Date().toISOString();
       }
-      const readinessState = JSON.stringify([currentProviderAccountId, accountAccessVerified,
-        accessibleAccountIds, accessDeniedAccountIds, providerSurfaceReady,
-        Boolean(sendVerifiedAt), realtimeConnected, lastSuccessfulPollAtByAccount]);
-      if (readinessState !== previousReadinessState) void sendRuntimeMessage({
+      if (readinessKey(now) !== previousReadinessState) void sendRuntimeMessage({
         type: "send_readiness_changed", provider: providerAdapter.id,
       }).catch(() => {});
       // Missing probe evidence must not look like a logout/reconnect cycle.
@@ -1308,6 +1340,11 @@
         const snapshot = providerStatusSnapshot();
         recordStatusProbe(snapshot, pending.startedAt);
         pending.resolve(snapshot);
+      }
+    } else if (event.data.type === "seller_centre_poll_resumed") {
+      if (providerAdapter.id === "shopee" && providerSurface === "seller-centre"
+        && currentProviderAccountId && event.data.provider_account_id === currentProviderAccountId) {
+        requestResumeSync("poll_resumed");
       }
     } else if (event.data.type === "seller_centre_chat_opened") {
       requestResumeSync();

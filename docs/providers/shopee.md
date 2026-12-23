@@ -121,6 +121,24 @@ the same tab with capped backoff; it never creates a replacement while the
 tracked tab still exists. Closing the tracked tab allows one replacement on a
 later retry.
 
+The watchdog keeps the current receiver while it is healthy. Switching browser
+focus or opening New Webchat leaves a working Seller Centre receiver in place.
+If the receiver closes or loses receive health, another verified tab for the
+same shop can take over. The watchdog requests history recovery after handover
+and keeps the request pending across worker restarts until a scan succeeds.
+
+After repeated status timeouts, the watchdog can reattach the page bridge
+while replies and sync are idle. Repair preserves missed polls and unfinished
+captures for the same shop in the same document. Retries back off and leave
+the page URL unchanged.
+
+Seller Centre checks for new conversations every three seconds. Chrome may
+delay timers in background tabs. A status check can wake a poll after 15
+seconds of inactivity. After a gap longer than 90 seconds between successful
+list checks, the active shop requests history recovery from its saved checkpoint.
+Requests are limited to one every five minutes until a scan completes.
+A suspended tab must resume before it can process a check.
+
 Chrome and the New Webchat or Seller Centre chat tab must remain open for realtime
 capture. When the laptop or Chrome is off, nothing is captured or sent.
 Recovery may fetch missed messages after the seller returns. The bridge keeps
@@ -152,9 +170,10 @@ New Webchat and Seller Centre mini-chat support outbound MP4 video (up to 5 MB)
 through the generic `send_video` command when their advertised capability is ready. Upload and sending share the command deadline and
 never retry an uncertain send. See [routing and video contracts](../payload-contract.md#shopee-conversation-routing).
 
-Ready, shop-matching New Webchat tabs take precedence over legacy Webchat, then
-mini-chat. Recovery opens New Webchat by default and accepts a matching legacy
-standalone tab when Shopee redirects, without activating or navigating user tabs.
+When choosing a new receiver, the watchdog prefers ready, shop-matching New
+Webchat tabs over legacy Webchat, then mini-chat. Recovery opens New Webchat
+by default and accepts a matching legacy standalone tab when Shopee redirects,
+without activating or navigating user tabs.
 
 ## Sync and recovery
 

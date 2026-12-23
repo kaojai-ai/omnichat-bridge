@@ -176,7 +176,6 @@ test("keeps unattended provider recovery opt-in and runs through one health alar
   assert.match(backgroundSource, /last_provider_check_at/);
   assert.doesNotMatch(backgroundSource, /provider_tab_reloaded/);
   assert.match(backgroundSource, /provider_tab_redirected/);
-  assert.match(backgroundSource, /startUnattendedProviderSync\(tab, context\)/);
   assert.match(backgroundSource, /type: "sync_now_v3"/);
   assert.match(backgroundSource, /providerAutomaticRetryAt/);
 });

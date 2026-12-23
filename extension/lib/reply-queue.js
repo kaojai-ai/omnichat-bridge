@@ -26,8 +26,9 @@ export function createReplyQueue() {
       });
       return timeout ? Promise.race([result, timeout]) : result;
     },
+    isBusy: account => paused || pending.has(account),
     runIfIdle(account, action) {
-      if (paused || pending.has(account)) return Promise.resolve(false);
+      if (queue.isBusy(account)) return Promise.resolve(false);
       let reservation;
       const result = queue.run(account, () => action(() => !paused && pending.get(account) === reservation));
       reservation = pending.get(account);

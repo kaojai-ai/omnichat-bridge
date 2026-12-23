@@ -134,7 +134,7 @@ const BRIDGE_SOURCE = "omnichat-realtime-bridge-v4";
 // Bump only when the LINE page bridge interface becomes incompatible.
 const LINE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 10;
 // Bump when an open Shopee page must replace its main-world bridge.
-const SHOPEE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 7;
+const SHOPEE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 8;
 const MAX_BATCH_MESSAGES = 500;
 const MAX_BATCH_CONVERSATIONS = 50;
 const MAX_MESSAGES_PER_CONVERSATION = 100;
@@ -240,6 +240,7 @@ let providerObservationSequence = 0;
 const providerStatusProbes = new Map();
 const providerPolicyContexts = new Map();
 const providerWatchdogFailures = new Map();
+const providerRepairAttempts = new Map();
 const pollingOwner = createPollingOwner({
   load: async context => readAccountState((await readStorage([STORAGE.pollingOwners]))[STORAGE.pollingOwners], context.key, null),
   save: (context, owner) => updateScopedState(STORAGE.pollingOwners, context.key, owner),
@@ -247,9 +248,15 @@ const pollingOwner = createPollingOwner({
     (await providerChatTabs(context.adapter)).filter(tab => providerAccountMatchesTab(context.adapter, context.account, tab))),
   verify: async (context, tab) => {
     const status = await providerTabStatus(tab);
-    return providerTabCanSend(status, context) ? status : null;
+    if (!providerTabCanSend(status, context)) return null;
+    // A disconnected socket cannot own inbound capture. Mini-chat must still
+    // be allowed to make its first poll before it can report healthy.
+    if (context.adapter.id === "shopee" && status.surface !== "seller-centre"
+      && !providerTabHealthy(status, context.adapter)) return null;
+    return status;
   },
   contextOf: (context, tab) => providerTabContext(tab, context.adapter.id),
+  canSwitch: context => context.adapter.id !== "shopee" || !replyQueue.isBusy(context.key),
   beforeHandover: async (context, previous) => {
     if (!await providerChatTabById(context.adapter, previous.tab_id)) return;
     const control = accountSyncs.get(context.key);
@@ -534,7 +541,11 @@ async function providerReadiness(context, { tabs, statuses, epoch, tabContexts, 
   // A known different Shopee account still blocks even when its polling check is unavailable.
   const identities = new Set(reportedStatuses.map((status) => status?.current_provider_account_id).filter(Boolean));
   const conflict = adapter.id === "shopee" && identities.size > 1;
-  const previousTabId = owner?.tab_id ?? previous?.last_evidence?.tab.id;
+  // A reply can arrive while the new receiver is being persisted. Keep its
+  // original sender only while that tab still passes the normal identity checks.
+  const senderId = previous?.last_evidence?.tab.id;
+  const previousTabId = adapter.id === "shopee" && senderId && owner?.tab_id
+    && senderId !== owner.tab_id && replyQueue.isBusy(context.key) ? senderId : owner?.tab_id ?? senderId;
   const isMatchingTab = (candidate) => {
     const status = observedStatuses[observedTabs.findIndex((tab) => tab.id === candidate.id)];
     return identityMatches(status) && providerTabCanSend(status, context);
@@ -1025,6 +1036,22 @@ async function checkForExtensionUpdate({ force = false } = {}) {
   }
 }
 
+async function repairIdleProviderTab(adapter, tab, accounts, { replacePage = false } = {}) {
+  const repair = async () => {
+    const current = await getTab(tab.id);
+    if (!current || current.url !== tab.url || !adapter.matchesUrl(current.url)) return false;
+    if ([...accountSyncs.values()].some(control => control.adapter?.id === adapter.id)) return false;
+    invalidateProviderTab(tab.id, "provider_bridge_repair");
+    if (replacePage && !await reinjectProviderBridge(tab.id, adapter, { replacePage })) return false;
+    await ensureProviderBridge(tab.id, adapter);
+    return true;
+  };
+  const reserve = index => index < accounts.length
+    ? replyQueue.runIfIdle(accounts[index].key, () => reserve(index + 1))
+    : repair();
+  return reserve(0);
+}
+
 let manualBridgeRepair = null;
 
 // A manual pass is shared by every popup. Healthy tabs are probed without
@@ -1043,18 +1070,8 @@ async function repairOpenProviderTabs() {
           await verifyProviderBridge(tab.id, adapter, false);
           continue;
         } catch { /* An unresponsive or incompatible bridge needs repair. */ }
-        const busy = () => [...accountSyncs.values()].some(control => control.adapter?.id === adapter.id);
-        const repair = async () => {
-          if (busy()) return false;
-          invalidateProviderTab(tab.id, "provider_bridge_repair");
-          await ensureProviderBridge(tab.id, adapter);
-          return true;
-        };
-        const reserve = (index) => index < accounts.length
-          ? replyQueue.runIfIdle(accounts[index].key, () => reserve(index + 1))
-          : repair();
         try {
-          if (!await reserve(0)) failed_tabs.push({ tab_id: tab.id, provider: adapter.id, title: tab.title || null, busy: true });
+          if (!await repairIdleProviderTab(adapter, tab, accounts)) failed_tabs.push({ tab_id: tab.id, provider: adapter.id, title: tab.title || null, busy: true });
         } catch (error) {
           failed_tabs.push({ tab_id: tab.id, provider: adapter.id, title: tab.title || null, busy: false });
           await recordUnexpected("provider_bridge_reinject", error, { provider: adapter.id, tab_id: tab.id });
@@ -1119,9 +1136,13 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       const adapter = providerAdapterForId(message.provider);
       if (!_sender.tab || !adapter?.matchesUrl(_sender.tab.url)) return { ok: false };
       const routeGroups = new Map();
+      let routesCached = true;
       for (const profile of (Array.isArray(message.profiles) ? message.profiles : []).slice(0, 100)) {
         const context = accountContextFor(stored, profile.provider_account_id, message.provider);
-        if (!context) continue;
+        if (!context) {
+          if (profile.omnichat?.routing) routesCached = false;
+          continue;
+        }
         if (profile.display_name || profile.avatar_url) await customerMetadata.enrich(await metadataScope(context), {
           conversation_id: profile.conversation_id, participant: profile,
         });
@@ -1132,7 +1153,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         }
       }
       for (const { context, profiles } of routeGroups.values()) await persistShopeeRoutes(context, profiles);
-      return { ok: true };
+      return routesCached ? { ok: true } : { ok: true, routes_cached: false };
     }).then(respond, () => respond({ ok: false }));
     return true;
   }
@@ -1280,20 +1301,26 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         reason_code: reasonCode,
         stage,
         verification_ms: verificationMs,
+        ...(stage === "checkpoint_read" && verificationMs !== undefined
+          ? { storage_ms: Date.now() - startedAt - verificationMs } : {}),
         duration_ms: Date.now() - startedAt,
       });
     };
     void (async () => {
       if (polling) {
-        const stored = await readStorage([STORAGE.config, STORAGE.detectedAccounts, STORAGE.consent]);
+        const stored = await readStorage([STORAGE.config, STORAGE.detectedAccounts, STORAGE.consent, STORAGE.status]);
         const context = accountContextFor(stored, message.provider_account_id, message.provider);
         if (!context || !hasLocalConsent(stored[STORAGE.consent])) throw new Error("Provider account is not configured.");
-        const access = await readStorage([STORAGE.status]);
-        if (readAccountState(access[STORAGE.status], context.key, {}).account_access_denied === true) return { polling_allowed: false, reason_code: "provider_access_denied" };
+        if (readAccountState(stored[STORAGE.status], context.key, {}).account_access_denied === true) return { polling_allowed: false, reason_code: "provider_access_denied" };
         const owner = await pollingOwner.select(context, _sender.tab);
-        if (owner.tab.id !== _sender.tab.id) return { polling_allowed: false };
+        if (!owner || owner.tab.id !== _sender.tab.id) return { polling_allowed: false };
       }
       verificationMs = Date.now() - startedAt;
+      // Seller Centre checks ownership before fetching its list. Only a changed
+      // conversation needs cursors, which are read separately at capture time.
+      if (polling && message.provider === "shopee" && String(message.request_id).startsWith("poll:list-")) {
+        return { checkpoint: {} };
+      }
       stage = "checkpoint_read";
       const readCheckpoint = async () => {
         const { state } = await getAccountScanState(message.provider_account_id, message.provider);
@@ -2140,8 +2167,7 @@ async function resolveProviderRecoveryTab(adapter, context, allowTabRecovery) {
     });
   }
 
-  // Prefer the tracked tab, but adopt an already-open healthy matching tab
-  // when it cannot recover. Never create another tab while the tracked one exists.
+  // Keep a healthy tracked tab regardless of browser focus or surface.
   const orderedTabs = orderProviderTabs(adapter, listedTabs, record?.tab_id);
   const tabs = trackedTab
     ? [trackedTab, ...orderedTabs.filter((tab) => tab.id !== trackedTab.id)]
@@ -2150,7 +2176,7 @@ async function resolveProviderRecoveryTab(adapter, context, allowTabRecovery) {
   const healthyCandidate = ({ status }) => providerTabHealthy(status, adapter)
     && (adapter.id !== "shopee" || status?.capabilities?.message_recovery !== false)
     && (adapter.id !== "shopee"
-      || status?.current_provider_account_id === context?.account?.provider_account_id);
+      || (status?.chat_open !== false && status?.current_provider_account_id === context?.account?.provider_account_id));
   let blockedReason = null;
   for (const tab of tabs) {
     if (!adapter.matchesUrl(tab.url) || !providerAccountMatchesTab(adapter, context?.account, tab)) {
@@ -2410,7 +2436,7 @@ async function handleProviderRecoveryFailure(adapter, tab, status, recovery, err
   );
 }
 
-function startUnattendedProviderSync(tab, context) {
+function startUnattendedProviderSync(tab, context, catchUpAt) {
   const tabId = tab?.id;
   const recoveryKey = context?.key;
   if (!Number.isInteger(tabId) || !recoveryKey) return;
@@ -2419,8 +2445,13 @@ function startUnattendedProviderSync(tab, context) {
   const operation = requestAccountSync(context, "automatic", {
     tab_id: tabId, shared_session: context.adapter.id === "line_oa", restorePolling: true,
   });
-  void operation.then((result) => {
+  void operation.then(async (result) => {
     if (result?.error) throw new Error(result.error);
+    // A failed, skipped or superseded scan must leave the handover pending.
+    if (catchUpAt && !result?.skipped) {
+      await updateScopedState(STORAGE.pollingOwners, recoveryKey, current =>
+        current.tab_id === tabId && current.catch_up_at === catchUpAt ? { catch_up_at: null } : {});
+    }
     providerAutomaticRetryAttempts.delete(recoveryKey);
     providerAutomaticRetryAt.delete(recoveryKey);
   }).catch(async (error) => {
@@ -2510,8 +2541,25 @@ async function runProviderHealthWatchdogOnce() {
         // deciding which shop can recover; never infer identity from configuration.
         let repaired = false;
         for (const tab of await providerChatTabs(adapter)) {
-          if (await providerTabStatus(tab)) continue;
+          if (!providerAccountMatchesTab(adapter, providerContexts[0].account, tab)) continue;
+          const probe = await providerTabStatus(tab);
+          if (probe && probe.ok !== false) continue;
+          // A timed-out page probe returns an error object. Retry the bridge
+          // without navigating an unverified tab, even when the port is alive.
+          const lastRepair = providerRepairAttempts.get(tab.id);
+          if (lastRepair && Date.now() < lastRepair.retryAt) continue;
+          const attempt = Math.min((lastRepair?.attempt ?? 0) + 1, 5);
+          providerRepairAttempts.set(tab.id, { attempt, retryAt: Date.now() + recoveryRetryDelay(attempt) });
+          await recordLog("warn", "recovery", "provider_probe_unavailable", "Checking an unresponsive Shopee tab.", {
+            provider: adapter.id, tab_id: tab.id, recovery_attempt: attempt,
+            tab_discarded: tab.discarded === true, tab_backgrounded: tab.active === false,
+            reason_code: probe ? "page_status_failed" : "bridge_unavailable",
+          });
           try {
+            // A successful ping can mask a broken page listener. Reattach
+            // after repeated failures, without interrupting a send or sync.
+            if (attempt > 1 && !tab.discarded
+              && !await repairIdleProviderTab(adapter, tab, providerContexts, { replacePage: true })) continue;
             await reconnectProviderTab(tab);
             repaired = true;
           } catch (error) {
@@ -2576,8 +2624,16 @@ async function runProviderHealthWatchdogOnce() {
           });
           throw new Error(`${providerLabel(adapter)} tab is on a redirect or sign-in page.`);
         }
-        await reconnectProviderTab(tab);
-        const status = await providerTabStatus(tab);
+        // The prerequisite pass already renewed identity for open Shopee tabs.
+        // Reconnect only if the selected document lacks fresh matching evidence.
+        let status = closedChatStatus;
+        if (!status || !providerTabCanSend(status, context)) {
+          await reconnectProviderTab(tab);
+          status = await providerTabStatus(tab);
+        } else if (status.surface === "seller-centre" && !providerTabHealthy(status, adapter)) {
+          await autoStartSellerCentreTab(tab);
+          status = await providerTabStatus(tab);
+        }
         if (adapter.id === "shopee" && status?.current_provider_account_id !== context.account.provider_account_id) {
           await activeLiveCommandContexts(providerContexts);
           continue;
@@ -2588,6 +2644,7 @@ async function runProviderHealthWatchdogOnce() {
             : `${providerLabel(adapter)} did not return a successful health response.`);
         }
         providerWatchdogFailures.delete(tab.id);
+        providerRepairAttempts.delete(tab.id);
         const record = recovery.record?.tab_id === tab.id
           ? await updateProviderRecoveryTabState(recoveryKey, {
             state: PROVIDER_RECOVERY_STATES.ready,
@@ -2598,7 +2655,10 @@ async function runProviderHealthWatchdogOnce() {
           })
           : recovery.record;
         for (const item of matchingContexts) {
-          const owner = await pollingOwner.select(item, tab);
+          const owner = await pollingOwner.select(item, tab, adapter.id === "shopee"
+            ? candidate => providerTabHealthy(candidate, adapter) && candidate.chat_open !== false
+            : undefined);
+          if (!owner) continue;
           const pollingStatus = owner.status;
           const polling = adapter.id === "shopee"
             ? pollingStatus.current_provider_account_id === item.account.provider_account_id
@@ -2606,7 +2666,7 @@ async function runProviderHealthWatchdogOnce() {
             && Array.isArray(pollingStatus.provider_polling_account_ids)
             && pollingStatus.provider_polling_account_ids.includes(item.account.provider_account_id));
           // Restoring polling in a verified open tab does not require permission to open tabs.
-          if (!polling) startUnattendedProviderSync(owner.tab, item);
+          if (!polling || owner.catchUpAt) startUnattendedProviderSync(owner.tab, item, owner.catchUpAt);
           await updateProviderRecoveryLiveState([item], adapter, {
             state: polling ? PROVIDER_RECOVERY_STATES.ready : PROVIDER_RECOVERY_STATES.needsAttention,
             reason: polling ? null : adapter.id === "shopee"
@@ -2999,6 +3059,16 @@ function sendKeepalive(socket) {
   if (Date.now() - (connection.lastActivityAt ?? 0) < KEEPALIVE_INTERVAL_MS) return;
   socket.send(JSON.stringify({ type: "keepalive" }));
   connection.lastActivityAt = Date.now();
+  // Reuse the worker heartbeat when Chrome slows background page timers.
+  // The page checks its own poll clock and still needs the ownership grant.
+  const context = connection.context;
+  if (context?.adapter?.id !== "shopee") return;
+  const evidence = sessionEligibility.state(context.key)?.evidence;
+  if (evidence?.status.surface === "seller-centre" && evidence.status.chat_open !== false) {
+    void providerTabStatus(evidence.tab).catch(error => recordUnexpected("provider_poll_wakeup", error, {
+      provider: "shopee", tab_id: evidence.tab.id,
+    }));
+  }
 }
 
 async function ensureLiveConnection() {
@@ -3507,6 +3577,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  providerRepairAttempts.delete(tabId);
   const wasOwner = pollingOwner.ownsTab(tabId) || [...providerPolicyTabIds.values()].includes(tabId);
   invalidateProviderTab(tabId, "provider_tab_closed");
   sellerCentreLandingStarts.delete(tabId);
@@ -4199,10 +4270,17 @@ async function retireProviderMainBridge(tabId) {
         || state?.acknowledgements?.size,
       );
       const control = window.__omnichatRealtimeBridgeControl;
+      // Older open pages clear pending work on disposal. Preserve only the
+      // unfinished summaries for the replacement in this same document.
       if (typeof control?.dispose === "function") {
+        const shop = state?.currentAccountId;
+        const pending = state?.pendingSellerCentreMessages;
+        const retry = shop && pending instanceof Map && pending.size ? new Map(pending) : null;
+        const disposed = Boolean(control.dispose(reason));
+        if (disposed && retry && state.currentAccountId === shop) state.pendingSellerCentreMessages = retry;
         return {
           hadRecovery,
-          disposed: Boolean(control.dispose(reason)),
+          disposed,
           source: typeof control.source === "string" ? control.source : null,
         };
       }
@@ -4262,14 +4340,14 @@ async function retireProviderContentBridge(tabId) {
   return result?.[0]?.result ?? {};
 }
 
-async function reinjectProviderBridge(tabId, adapter) {
+async function reinjectProviderBridge(tabId, adapter, { replacePage = false } = {}) {
   if (!chrome.scripting?.executeScript || !adapter) return false;
   const inFlight = providerBridgeReinjections.get(tabId);
   if (inFlight) return inFlight;
   const reinjection = (async () => {
     try {
       const mainStatus = await providerMainBridgeStatus(tabId, adapter);
-      if (mainStatus.ready !== true) {
+      if (replacePage || mainStatus.ready !== true) {
         await retireProviderMainBridge(tabId);
         const mainFiles = adapter.id === "line_oa"
           ? [

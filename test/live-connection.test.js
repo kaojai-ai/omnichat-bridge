@@ -128,6 +128,22 @@ test("socket traffic keeps an idle Chrome worker inside its 30-second activity w
   assert.deepEqual(h.sockets[0].sent, [{ type: "keepalive" }]);
 });
 
+test("idle heartbeat checks only the verified open Seller Centre tab", async () => {
+  const checks = [];
+  const sessionEligibility = verifiedSession(account.key);
+  const h = harness({ sessionEligibility, providerTabStatus: async tab => checks.push(tab.id) });
+  h.resolveTicket();
+  await h.ensureAccountLiveConnection({ ...account, adapter: { id: "shopee" } });
+  h.sockets[0].open();
+  for (const [id, surface, chat_open] of [[1, "new-webchat", true], [2, "seller-centre", false], [3, "seller-centre", true]]) {
+    sessionEligibility.observe(account.key, { hasTab: true, verified: true,
+      evidence: { tab: { id }, status: { surface, chat_open } } });
+    h.advance(20_000);
+    h.timers.get(h.liveConnections.get(account.key).heartbeatTimer).callback();
+  }
+  assert.deepEqual(checks, [3]);
+});
+
 test("close diagnostics retain code and duration and status refresh respects retry backoff", async () => {
   const h = harness();
   h.resolveTicket();

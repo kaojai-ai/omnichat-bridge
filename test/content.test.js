@@ -578,6 +578,48 @@ test("starts the existing automatic sync path after a manual Seller Centre chat 
   );
 });
 
+test("Seller Centre only requests poll catch-up for its active shop", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bridge = contentBridge("/portal/chat-management");
+  const status = { type: "provider_status", surface: "seller-centre", current_provider_account_id: "shop-a" };
+  const poll = { type: "seller_centre_poll_resumed", provider_account_id: "shop-a" };
+  await bridge.providerEvent(status);
+  t.mock.timers.tick(550);
+  bridge.runtimeMessages.length = 0;
+  await bridge.providerEvent({ ...poll, provider_account_id: "shop-b" });
+  t.mock.timers.tick(550);
+  await bridge.providerEvent(poll);
+  t.mock.timers.tick(550);
+  await bridge.providerEvent({ ...status, surface: "new-webchat" });
+  await bridge.providerEvent(poll);
+  t.mock.timers.tick(550);
+  const resumes = bridge.runtimeMessages.filter(message => message.type === "resume_sync");
+  assert.deepEqual(resumes.map(message => message.reason), ["poll_resumed"]);
+});
+
+test("Seller Centre coalesces healthy polls while preserving freshness transitions and probe timestamps", async () => {
+  const bridge = contentBridge("/portal/chat-management");
+  const status = { type: "provider_status", surface: "seller-centre", current_provider_account_id: "shop-a",
+    surface_ready: true, realtime_connected: true, chat_open: true, provider_check_outcome: "passed" };
+  const poll = age => ({ ...status, last_successful_poll_at_by_account: { "shop-a": new Date(Date.now() - age).toISOString() } });
+  const notifications = () => bridge.runtimeMessages.filter(message => message.type === "send_readiness_changed").length;
+  await bridge.providerEvent(poll(65_000));
+  bridge.runtimeMessages.length = 0;
+  await bridge.providerEvent(poll(4_000));
+  assert.equal(notifications(), 1);
+  const refreshed = poll(1_000);
+  await bridge.providerEvent(refreshed);
+  assert.equal(notifications(), 1);
+  const pending = bridge.sendCommand({ type: "get_provider_status_v3" });
+  const request = bridge.runtimeMessages.findLast(message => message.type === "check_provider_status_v3");
+  await bridge.providerEvent({ ...refreshed, request_id: request.request_id });
+  assert.deepEqual(plain((await pending).last_successful_poll_at_by_account), refreshed.last_successful_poll_at_by_account);
+  await bridge.providerEvent({ ...refreshed, chat_open: false });
+  assert.equal(notifications(), 2);
+  await bridge.providerEvent({ ...refreshed, chat_open: false, last_successful_poll_at_by_account: {} });
+  assert.equal(notifications(), 3);
+});
+
 test("resumes sync when Seller Centre is already open and becomes ready", async () => {
   const bridge = contentBridge("/portal/chat-management");
 
@@ -921,6 +963,51 @@ test("does not coerce malformed page execution metadata into retry permission", 
 });
 
 const routingEnvelope = (fields, observed_at = "2026-10-21T03:00:00Z") => ({ routing: { version: 1, fields, observed_at } });
+
+test("Shopee retries failed or skipped routes and suppresses only unchanged submissions", async () => {
+  const replies = [{ ok: false }, { ok: true, routes_cached: false }];
+  const bridge = contentBridge(undefined, { runtimeHandler: message =>
+    message.type === "cache_profiles" ? replies.shift() ?? { ok: true } : { ok: true } });
+  const status = { type: "provider_status", current_provider_account_id: "shop-a" };
+  await bridge.providerEvent(status);
+  const observe = (fields = { to_id: "123" }, time, extra = {}) => bridge.providerEvent({
+    type: "profiles_detected", profiles: [{ conversation_id: echo.conversation_id,
+      id: "123", provider_account_id: "shop-a", omnichat: routingEnvelope(fields, time), ...extra }],
+  });
+  const cached = () => bridge.runtimeMessages.filter(message => message.type === "cache_profiles");
+  for (let i = 0; i < 4; i++) await observe();
+  assert.equal(cached().length, 3);
+  await observe(undefined, undefined, { display_name: "First" });
+  assert.equal(cached().at(-1).profiles[0].display_name, "First");
+  assert.equal(cached().at(-1).profiles[0].omnichat, undefined);
+  await observe({ to_id: "123", biz_id: "3" });
+  await observe({ to_id: "123", biz_id: "3" }, "2026-10-21T03:01:00Z");
+  await observe();
+  assert.equal(cached().length, 6);
+  await bridge.providerEvent({ ...status, current_provider_account_id: "shop-b" });
+  await bridge.providerEvent(status);
+  await observe({ to_id: "123", biz_id: "3" }, "2026-10-21T03:01:00Z");
+  assert.equal(cached().length, 7);
+});
+
+test("evicting a submission marker keeps full Shopee routing on a later inbound message", async () => {
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  await bridge.providerEvent({ type: "accounts_detected", accounts: [{ provider: "shopee", provider_account_id: "100" }] });
+  await bridge.providerEvent({ type: "provider_status", current_provider_account_id: "100" });
+  const fields = { to_id: "123", to_shop_id: "456", biz_id: "33" };
+  const profiles = Array.from({ length: 1001 }, (_, i) => ({
+    conversation_id: "chat-" + i, provider_account_id: "100", id: "123", omnichat: routingEnvelope(fields),
+  }));
+  await bridge.providerEvent({ type: "profiles_detected", profiles });
+  bridge.runtimeMessages.length = 0;
+  await bridge.providerEvent({ type: "realtime_event", body: { messages: [{
+    id: "first", conversation_id: "chat-0", from_id: "123", to_id: "222",
+    to_shop_id: "100", type: "text", content: { text: "hello" },
+  }] } });
+  assert.deepEqual(plain(queuedMessages(bridge)[0].omnichat.routing.fields), fields);
+  await bridge.providerEvent({ type: "profiles_detected", profiles: [profiles[0]] });
+  assert.equal(bridge.runtimeMessages.filter(message => message.type === "cache_profiles").length, 1);
+});
 
 test("forwards observed routing with messages and keeps it isolated by shop", async () => {
   const bridge = contentBridge();

@@ -68,6 +68,25 @@ function fixture(provider = "shopee") {
     finishInstallation() { resolveInstallation("installation"); },
   };
 }
+test("Shopee retains the verified sender if a reply arrives while a receiver switch is saved", async () => {
+  const h = fixture();
+  const queue = createReplyQueue();
+  h.scope.replyQueue = queue;
+  h.tabs = [h.tab, { ...h.tab, id: 2 }];
+  const initial = await h.assess();
+  assert.equal(initial.observed_tab.id, 1);
+  await queue.run(h.context.key, async () => {
+    h.scope.STORAGE.pollingOwners = "owners";
+    h.scope.readStorage = async () => ({ owners: { [h.context.key]: { tab_id: 2 } } });
+    h.scope.readAccountState = (state, key, fallback) => state?.[key] ?? fallback;
+    const preparing = await h.assess();
+    assert.equal(preparing.observed_tab.id, 1);
+    assert.equal(preparing.generation, initial.generation);
+  });
+  await new Promise(setImmediate);
+  assert.equal((await h.assess()).observed_tab.id, 2);
+});
+
 test("LINE receive health follows the polling owner when a different tab can send", async () => {
   const h = fixture("line_oa");
   const ownerTab = { ...h.tab, id: h.tab.id + 1 };

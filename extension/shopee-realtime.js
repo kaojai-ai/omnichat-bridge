@@ -95,6 +95,9 @@
   const INITIAL_SYNC_LOOKBACK_MS = 24 * 60 * 60 * 1_000;
   const MIN_RECOVERY_REQUEST_INTERVAL_MS = 300;
   const SELLER_CENTRE_POLL_INTERVAL_MS = 3_000;
+  const SELLER_CENTRE_POLL_WAKE_MS = 5 * SELLER_CENTRE_POLL_INTERVAL_MS;
+  const SELLER_CENTRE_CATCHUP_GAP_MS = 90_000;
+  const SELLER_CENTRE_RESUME_RETRY_MS = 5 * 60_000;
   const SELLER_CENTRE_CHAT_OPEN_TIMEOUT_MS = 15_000;
   const SELLER_CENTRE_CHAT_OPEN_POLL_MS = 250;
   let sellerCentreClickListener = null;
@@ -105,6 +108,7 @@
   let socketListeners = null;
   let sellerCentreCapturePromise = null;
   let activeSellerCentrePoll = null;
+  let wakeSellerCentrePoll = null;
   let waitingRecovery = null;
   const providerAdapter = globalThis.OmnichatProviderAdapters?.get("shopee");
   if (!providerAdapter) throw new Error("Shopee provider adapter is unavailable.");
@@ -147,6 +151,10 @@
     pollingRefreshInFlight: false,
     sellerCentreChatOpenPromise: null,
   };
+  // Keep an unfinished catch-up across bridge repairs in the same document.
+  // A different surface or signed-in shop must start with a fresh clock.
+  if (state.surface !== currentSurface || !state.currentAccountId
+    || state.sellerCentrePollGap?.accountId !== state.currentAccountId) resetPollGap(null);
   state.surface ??= currentSurface;
   if (state.surface !== currentSurface) {
     if (state.sellerCentrePollingTimer != null) clearInterval(state.sellerCentrePollingTimer);
@@ -516,6 +524,7 @@
         state.sellerCentreListInitialized = false;
       }
       state.currentAccountId = nextId;
+      resetPollGap(null);
       observeSocket();
       state.loginRequest = null;
       state.accountsById.clear();
@@ -908,8 +917,36 @@
     });
   };
 
+  function resetPollGap(lastListAt) {
+    state.sellerCentrePollGap = { accountId: state.currentAccountId, lastListAt, pendingMs: 0, retryAt: 0 };
+  }
+
+  // A resumed first page can miss conversations that moved off it while this
+  // tab was suspended. Use the normal account sync and its durable checkpoint.
+  function checkPollGap() {
+    const now = Date.now();
+    const clock = state.sellerCentrePollGap;
+    const gap = clock.lastListAt === null ? 0 : now - clock.lastListAt;
+    clock.lastListAt = now;
+    if (gap > SELLER_CENTRE_CATCHUP_GAP_MS) clock.pendingMs = Math.max(gap, clock.pendingMs);
+    if (!clock.pendingMs || now < clock.retryAt || state.recoveryInFlight
+      || !state.currentAccountId || !state.getTemplate) return;
+    const launcher = sellerCentreChatLauncher();
+    if (launcher && !sellerCentreChatIsOpen(launcher)) return;
+    // A request may be skipped during worker cooldown. Keep it pending until
+    // a scan commits, without starting another recovery on each poll.
+    clock.retryAt = now + SELLER_CENTRE_RESUME_RETRY_MS;
+    postLog("warn", "seller_centre_poll_resumed", "Seller Centre polling resumed after a gap. Requesting catch-up.", {
+      provider_account_id: state.currentAccountId, duration_ms: clock.pendingMs,
+    });
+    post({ type: "seller_centre_poll_resumed", provider_account_id: state.currentAccountId });
+  }
+
   const resetSellerCentreCapture = () => {
     state.sellerCentreCaptureEpoch += 1;
+    // An observed summary is not a durable cursor. Let an unchanged list
+    // rediscover unfinished captures after the page bridge is reattached.
+    for (const id of state.pendingSellerCentreMessages.keys()) state.latestMessageIdsByConversation.delete(id);
     state.pendingSellerCentreMessages.clear();
     state.lastSuccessfulSellerCentrePollAt = null;
     state.sellerCentreCaptureFailed = false;
@@ -1096,6 +1133,7 @@
       }
       await captureSellerCentreConversationList(body);
       if (!isBridgeActive() || epoch !== state.sellerCentreCaptureEpoch) return;
+      checkPollGap();
       state.lastProviderCheckAt = new Date().toISOString();
       if (!state.sellerCentreCaptureFailed && !state.pendingSellerCentreMessages.size) {
         state.lastSuccessfulSellerCentrePollAt = state.lastProviderCheckAt;
@@ -1114,8 +1152,21 @@
   function startSellerCentrePolling() {
     if (!isBridgeActive() || !isSellerCentreSurface() || !state.listTemplate || state.sellerCentrePollingStarted) return;
     state.sellerCentrePollingStarted = true;
+    state.sellerCentrePollGap.lastListAt ??= Date.now();
+    let lastAttemptAt = state.sellerCentrePollGap.lastListAt;
+    let nextDelayLogAt = 0;
     const poll = () => {
       if (!isBridgeActive() || !state.listTemplate || state.pollingRefreshInFlight || state.recoveryInFlight) return;
+      const now = Date.now();
+      const delay = now - lastAttemptAt;
+      lastAttemptAt = now;
+      if (delay >= SELLER_CENTRE_POLL_WAKE_MS && now >= nextDelayLogAt) {
+        nextDelayLogAt = now + SELLER_CENTRE_RESUME_RETRY_MS;
+        postLog("warn", "seller_centre_poll_delayed", "Seller Centre polling timer was delayed.", {
+          duration_ms: delay, interval_ms: SELLER_CENTRE_POLL_INTERVAL_MS,
+          tab_backgrounded: typeof document !== "undefined" && document.hidden === true,
+        });
+      }
       void (async () => {
         const epoch = state.sellerCentreCaptureEpoch;
         try {
@@ -1148,6 +1199,11 @@
           publishSurfaceStatus();
         }
       })();
+    };
+    // A background tab's interval can be throttled. Reply to the status
+    // probe first, then reuse the same poll and its ownership/in-flight guards.
+    wakeSellerCentrePoll = () => {
+      if (Date.now() - lastAttemptAt >= SELLER_CENTRE_POLL_WAKE_MS) poll();
     };
     state.sellerCentrePollingTimer = setInterval(poll, SELLER_CENTRE_POLL_INTERVAL_MS);
     postLog("info", "seller_centre_polling_started", "Seller Centre conversation polling started.", {
@@ -2321,6 +2377,7 @@
         watermark: new Date(nextWatermarkMs).toISOString() });
       const completed = await recoveryAcknowledgement(completion, "scan_checkpoint_save", requestId, accountId, "Could not save recovery checkpoint.");
       assertSessionUnchanged();
+      if (isSellerCentreSurface()) resetPollGap(Date.now());
       post({
         type: "recovery_complete",
         request_id: requestId,
@@ -2554,6 +2611,7 @@
     if (event.source !== window || event.origin !== window.location.origin || event.data?.source !== SOURCE) return;
     if (event.data.type === "check_provider_status_v3") {
       observeSocket(event.data.request_id);
+      wakeSellerCentrePoll?.();
     } else if (event.data.type === "sync_v3") {
       const providerAccountId = value(event.data.provider_account_id);
       void observeAsync("recovery", () => recover(event.data.request_id, {
@@ -2630,7 +2688,7 @@
   };
   window.__omnichatRealtimeBridgeControl = {
     source: SOURCE,
-    compatibility_version: 7,
+    compatibility_version: 8,
     combined_metadata_sync: true,
     fresh_provider_status: true,
     bounded_message_ids: true,
