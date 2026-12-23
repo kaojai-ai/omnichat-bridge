@@ -121,6 +121,18 @@ the same tab with capped backoff; it never creates a replacement while the
 tracked tab still exists. Closing the tracked tab allows one replacement on a
 later retry.
 
+The watchdog prefers a healthy New Webchat socket for the same verified
+shop, even when Seller Centre was previously selected. After repeated status
+timeouts, it can reattach the page bridge while replies and sync are idle.
+Repair retries back off and leave the page URL unchanged.
+
+Seller Centre checks for new conversations every three seconds. Chrome may
+delay timers in background tabs. A status check can wake a poll after 15
+seconds of inactivity. After a gap longer than 90 seconds between successful
+list checks, the active shop requests history recovery from its saved checkpoint.
+Requests are limited to one every five minutes until a scan completes.
+A suspended tab must resume before it can process a check.
+
 Chrome and the New Webchat or Seller Centre chat tab must remain open for realtime
 capture. When the laptop or Chrome is off, nothing is captured or sent.
 Recovery may fetch missed messages after the seller returns. The bridge keeps

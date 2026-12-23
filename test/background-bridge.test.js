@@ -513,6 +513,14 @@ for (const provider of ["line_oa", "shopee"]) {
     assert.equal(reads, 2);
     assert.equal(selections, 2);
     assert.equal(mutationQueueReads, 1, "only manual sync waits on the general mutation queue");
+    if (provider === "shopee") {
+      const list = () => read({ type: "get_sync_state", provider, request_id: "poll:list-1-123:checkpoint" });
+      assert.equal((await list()).ok, true);
+      ownerTabId = 1;
+      assert.equal((await list()).polling_allowed, false);
+      assert.equal(selections, 4);
+      assert.equal(reads, 2, "list checks still require ownership but never load conversation cursors");
+    }
   });
 }
 

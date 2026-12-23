@@ -63,3 +63,18 @@ test("navigation during verification cannot grant stale ownership", async () => 
   options.verify = async () => { epoch++; return {}; };
   await assert.rejects(createPollingOwner(options).select({ key: "account" }), /No verified/);
 });
+
+test("watchdog promotion rechecks health and a routine poll cannot steal the owner back", async () => {
+  const { options, events } = fixture();
+  let connected = false;
+  options.verify = async (_context, tab) => ({ healthy: tab.id === 1 || connected });
+  const owner = createPollingOwner(options);
+  const context = { key: "shop" };
+  const promote = () => owner.select(context, { id: 2 }, { prefer: status => status.healthy });
+  await owner.select(context, { id: 1 });
+  assert.equal((await promote()).tab.id, 1);
+  connected = true;
+  assert.equal((await promote()).tab.id, 2);
+  assert.equal((await owner.select(context, { id: 1 })).tab.id, 2);
+  assert.deepEqual(events, ["save:1", "stop:1", "save:2"]);
+});
