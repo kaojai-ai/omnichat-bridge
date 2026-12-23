@@ -121,10 +121,16 @@ the same tab with capped backoff; it never creates a replacement while the
 tracked tab still exists. Closing the tracked tab allows one replacement on a
 later retry.
 
-The watchdog prefers a healthy New Webchat socket for the same verified
-shop, even when Seller Centre was previously selected. After repeated status
-timeouts, it can reattach the page bridge while replies and sync are idle.
-Repair retries back off and leave the page URL unchanged.
+The watchdog keeps the current receiver while it is healthy. Switching browser
+focus or opening New Webchat leaves a working Seller Centre receiver in place.
+If the receiver closes or loses receive health, another verified tab for the
+same shop can take over. The watchdog requests history recovery after handover
+and keeps the request pending across worker restarts until a scan succeeds.
+
+After repeated status timeouts, the watchdog can reattach the page bridge
+while replies and sync are idle. Repair preserves missed polls and unfinished
+captures for the same shop in the same document. Retries back off and leave
+the page URL unchanged.
 
 Seller Centre checks for new conversations every three seconds. Chrome may
 delay timers in background tabs. A status check can wake a poll after 15
@@ -164,9 +170,10 @@ New Webchat and Seller Centre mini-chat support outbound MP4 video (up to 5 MB)
 through the generic `send_video` command when their advertised capability is ready. Upload and sending share the command deadline and
 never retry an uncertain send. See [routing and video contracts](../payload-contract.md#shopee-conversation-routing).
 
-Ready, shop-matching New Webchat tabs take precedence over legacy Webchat, then
-mini-chat. Recovery opens New Webchat by default and accepts a matching legacy
-standalone tab when Shopee redirects, without activating or navigating user tabs.
+When choosing a new receiver, the watchdog prefers ready, shop-matching New
+Webchat tabs over legacy Webchat, then mini-chat. Recovery opens New Webchat
+by default and accepts a matching legacy standalone tab when Shopee redirects,
+without activating or navigating user tabs.
 
 ## Sync and recovery
 

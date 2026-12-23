@@ -256,6 +256,7 @@ const pollingOwner = createPollingOwner({
     return status;
   },
   contextOf: (context, tab) => providerTabContext(tab, context.adapter.id),
+  canSwitch: context => context.adapter.id !== "shopee" || !replyQueue.isBusy(context.key),
   beforeHandover: async (context, previous) => {
     if (!await providerChatTabById(context.adapter, previous.tab_id)) return;
     const control = accountSyncs.get(context.key);
@@ -540,7 +541,11 @@ async function providerReadiness(context, { tabs, statuses, epoch, tabContexts, 
   // A known different Shopee account still blocks even when its polling check is unavailable.
   const identities = new Set(reportedStatuses.map((status) => status?.current_provider_account_id).filter(Boolean));
   const conflict = adapter.id === "shopee" && identities.size > 1;
-  const previousTabId = owner?.tab_id ?? previous?.last_evidence?.tab.id;
+  // A reply can arrive while the new receiver is being persisted. Keep its
+  // original sender only while that tab still passes the normal identity checks.
+  const senderId = previous?.last_evidence?.tab.id;
+  const previousTabId = adapter.id === "shopee" && senderId && owner?.tab_id
+    && senderId !== owner.tab_id && replyQueue.isBusy(context.key) ? senderId : owner?.tab_id ?? senderId;
   const isMatchingTab = (candidate) => {
     const status = observedStatuses[observedTabs.findIndex((tab) => tab.id === candidate.id)];
     return identityMatches(status) && providerTabCanSend(status, context);
@@ -2162,21 +2167,16 @@ async function resolveProviderRecoveryTab(adapter, context, allowTabRecovery) {
     });
   }
 
-  // Keep the tracked tab first within its surface. A healthy New Webchat
-  // socket takes precedence over a persisted Seller Centre receiver.
+  // Keep a healthy tracked tab regardless of browser focus or surface.
   const orderedTabs = orderProviderTabs(adapter, listedTabs, record?.tab_id);
   const tabs = trackedTab
     ? [trackedTab, ...orderedTabs.filter((tab) => tab.id !== trackedTab.id)]
     : orderedTabs;
-  if (adapter.id === "shopee" && trackedTab && adapter.surfaceForUrl?.(trackedTab.url) !== "new-webchat") {
-    const socket = tab => adapter.surfaceForUrl?.(tab.url) === "new-webchat";
-    tabs.sort((a, b) => Number(socket(b)) - Number(socket(a)));
-  }
   const candidates = [];
   const healthyCandidate = ({ status }) => providerTabHealthy(status, adapter)
     && (adapter.id !== "shopee" || status?.capabilities?.message_recovery !== false)
     && (adapter.id !== "shopee"
-      || status?.current_provider_account_id === context?.account?.provider_account_id);
+      || (status?.chat_open !== false && status?.current_provider_account_id === context?.account?.provider_account_id));
   let blockedReason = null;
   for (const tab of tabs) {
     if (!adapter.matchesUrl(tab.url) || !providerAccountMatchesTab(adapter, context?.account, tab)) {
@@ -2436,7 +2436,7 @@ async function handleProviderRecoveryFailure(adapter, tab, status, recovery, err
   );
 }
 
-function startUnattendedProviderSync(tab, context) {
+function startUnattendedProviderSync(tab, context, catchUpAt) {
   const tabId = tab?.id;
   const recoveryKey = context?.key;
   if (!Number.isInteger(tabId) || !recoveryKey) return;
@@ -2445,8 +2445,13 @@ function startUnattendedProviderSync(tab, context) {
   const operation = requestAccountSync(context, "automatic", {
     tab_id: tabId, shared_session: context.adapter.id === "line_oa", restorePolling: true,
   });
-  void operation.then((result) => {
+  void operation.then(async (result) => {
     if (result?.error) throw new Error(result.error);
+    // A failed, skipped or superseded scan must leave the handover pending.
+    if (catchUpAt && !result?.skipped) {
+      await updateScopedState(STORAGE.pollingOwners, recoveryKey, current =>
+        current.tab_id === tabId && current.catch_up_at === catchUpAt ? { catch_up_at: null } : {});
+    }
     providerAutomaticRetryAttempts.delete(recoveryKey);
     providerAutomaticRetryAt.delete(recoveryKey);
   }).catch(async (error) => {
@@ -2650,17 +2655,9 @@ async function runProviderHealthWatchdogOnce() {
           })
           : recovery.record;
         for (const item of matchingContexts) {
-          // Changing receivers also changes the sender generation. Defer a
-          // voluntary switch while a reply is queued or being prepared.
-          const selectOwner = canSwitch => pollingOwner.select(item, tab, {
-            prefer: adapter.id === "shopee" ? candidate => providerTabHealthy(candidate, adapter)
-              && candidate.chat_open !== false : undefined,
-            canSwitch,
-          });
-          const sender = providerPolicyTabIds.get(item.key);
-          const owner = adapter.id === "shopee" && sender != null && sender !== tab.id
-            ? await replyQueue.runIfIdle(item.key, selectOwner)
-            : await selectOwner();
+          const owner = await pollingOwner.select(item, tab, adapter.id === "shopee"
+            ? candidate => providerTabHealthy(candidate, adapter) && candidate.chat_open !== false
+            : undefined);
           if (!owner) continue;
           const pollingStatus = owner.status;
           const polling = adapter.id === "shopee"
@@ -2669,7 +2666,7 @@ async function runProviderHealthWatchdogOnce() {
             && Array.isArray(pollingStatus.provider_polling_account_ids)
             && pollingStatus.provider_polling_account_ids.includes(item.account.provider_account_id));
           // Restoring polling in a verified open tab does not require permission to open tabs.
-          if (!polling) startUnattendedProviderSync(owner.tab, item);
+          if (!polling || owner.catchUpAt) startUnattendedProviderSync(owner.tab, item, owner.catchUpAt);
           await updateProviderRecoveryLiveState([item], adapter, {
             state: polling ? PROVIDER_RECOVERY_STATES.ready : PROVIDER_RECOVERY_STATES.needsAttention,
             reason: polling ? null : adapter.id === "shopee"

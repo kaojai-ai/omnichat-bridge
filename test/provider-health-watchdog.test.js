@@ -17,7 +17,7 @@ function functionSource(name, next) {
   return source.slice(start, end);
 }
 
-function harness({ provider = "line_oa", recoveryEnabled = false, tabOpen = true, healthy = true, record = null, consent = true, chatOpen = null, alternativeHealthyTab = false, redirected = false, accounts = ["account"], pollingAccounts = accounts, activeShop = accounts[0], missingBridge = false } = {}) {
+function harness({ provider = "line_oa", recoveryEnabled = false, tabOpen = true, healthy = true, record = null, consent = true, chatOpen = null, alternativeHealthyTab = false, catchUpAt, redirected = false, accounts = ["account"], pollingAccounts = accounts, activeShop = accounts[0], missingBridge = false } = {}) {
   const adapter = { id: provider, matchesUrl: () => !redirected,
     surfaceForUrl: url => url.includes("/new-webchat") ? "new-webchat" : "seller-centre" };
   const contexts = accounts.map(id => ({ key: `${provider}:${id}`, adapter, account: { provider_account_id: id } }));
@@ -47,7 +47,7 @@ function harness({ provider = "line_oa", recoveryEnabled = false, tabOpen = true
       : tabOpen && alternativeHealthyTab && id === alternative.id ? alternative : null,
     orderProviderTabs: (_adapter, tabs) => tabs,
     providerTabStatus: async (candidate) => { calls.checked++; if (missingBridge) return missingBridge === "timeout" ? { ok: false, provider_check_outcome: "unknown" } : null; if (candidate?.id === alternative.id) return { healthy: true, current_provider_account_id: activeShop, surface: "new-webchat", chat_open: true }; return { healthy, provider_polling_active: pollingAccounts.length > 0, provider_polling_account_ids: pollingAccounts, current_provider_account_id: activeShop, ...(chatOpen === null ? {} : { surface: "seller-centre", chat_open: chatOpen }) }; },
-    pollingOwner: { select: async (_context, selected) => ({ tab: selected, status: await globals.providerTabStatus(selected) }) },
+    pollingOwner: { select: async (_context, selected) => ({ tab: selected, status: await globals.providerTabStatus(selected), catchUpAt }) },
     providerTabHealthy: (status) => status.healthy,
     reconnectProviderTab: async () => { missingBridge = false; },
     persistProviderSurfaceState: async () => {},
@@ -66,7 +66,10 @@ function harness({ provider = "line_oa", recoveryEnabled = false, tabOpen = true
     providerLabel: () => provider,
     recordLog: async () => {},
     recordUnexpected: async () => {},
-    startUnattendedProviderSync: (_tab, context) => { calls.polling.push(context.account.provider_account_id); },
+    startUnattendedProviderSync: (receiver, context, stamp) => {
+      calls.polling.push(context.account.provider_account_id);
+      calls.sync = { tabId: receiver.id, stamp };
+    },
     exclusive: async (operation) => operation(),
     attemptAllDeliveries: async () => {},
     apiPingContexts: () => [],
@@ -365,22 +368,25 @@ test("Shopee retries a timed-out page probe without opening or reloading a tab",
   assert.equal(calls.created + calls.reloaded, 0);
 });
 
-test("Shopee prefers a healthy New Webchat over a working tracked mini-chat", async () => {
-  const { run, calls } = harness({ provider: "shopee", chatOpen: true, alternativeHealthyTab: true,
-    record: { tab_id: 42, state: "ready" } });
-  await run();
-  assert.equal(calls.live.tabId, 43);
-  assert.equal(calls.created + calls.reloaded, 0);
-});
-
-test("Shopee keeps the current sender during a reply and promotes Webchat on the next idle check", async () => {
+test("Shopee keeps working mini-chat even with healthy Webchat available during and after a reply", async () => {
   const { run, calls, replyQueue } = harness({ provider: "shopee", chatOpen: true, alternativeHealthyTab: true,
     record: { tab_id: 42, state: "ready" } });
   await replyQueue.run("shopee:account", run);
-  assert.equal(calls.live, null);
+  assert.equal(calls.live.tabId, 42);
   await new Promise(setImmediate);
   await run();
+  assert.equal(calls.live.tabId, 42);
+  assert.deepEqual(calls.polling, []);
+  assert.equal(calls.created + calls.reloaded, 0);
+});
+
+test("Shopee catches up after replacing a closed mini-chat even if the replacement reports ready", async () => {
+  const { run, calls } = harness({ provider: "shopee", chatOpen: false, alternativeHealthyTab: true,
+    record: { tab_id: 42, state: "ready" }, catchUpAt: 100 });
+  await run();
   assert.equal(calls.live.tabId, 43);
+  assert.deepEqual(calls.sync, { tabId: 43, stamp: 100 });
+  assert.deepEqual(calls.polling, ["account"]);
 });
 
 test("repeated timeouts reattach only while the shop is idle and the tab is unchanged", async () => {
@@ -472,6 +478,32 @@ test("concurrent watchdog calls share one active prerequisite refresh", async ()
   await Promise.all([first, second]);
   assert.equal(refreshes, 1);
   assert.equal(recoveries, 1);
+});
+
+test("only a completed catch-up clears the matching Shopee handover", async () => {
+  const context = { key: "shopee:shop", adapter: { id: "shopee" } };
+  const owner = { tab_id: 42, catch_up_at: 100 };
+  let result = { skipped: "provider_access_denied" };
+  const scope = vm.createContext({
+    accountSyncs: new Map(), providerAutomaticRetryAt: new Map(), providerAutomaticRetryAttempts: new Map(),
+    STORAGE: { pollingOwners: "owners" },
+    updateScopedState: async (_, key, patch) => { assert.equal(key, context.key); Object.assign(owner, patch(owner)); },
+    requestAccountSync: async (_, trigger, options) => {
+      assert.equal(trigger, "automatic");
+      assert.equal(options.restorePolling, true);
+      return result;
+    },
+  });
+  const start = source.indexOf("function startUnattendedProviderSync(");
+  vm.runInContext(source.slice(start, source.indexOf("\n// Verify send prerequisites", start)), scope);
+  const sync = stamp => scope.startUnattendedProviderSync({ id: 42 }, context, stamp);
+  await sync(100);
+  assert.equal(owner.catch_up_at, 100);
+  result = { recovered: 0 };
+  await sync(90);
+  assert.equal(owner.catch_up_at, 100);
+  await sync(100);
+  assert.equal(owner.catch_up_at, null);
 });
 
 test("LINE polling restoration reuses verified shared-session access and bypasses cooldown", async () => {

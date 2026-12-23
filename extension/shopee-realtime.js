@@ -109,9 +109,6 @@
   let sellerCentreCapturePromise = null;
   let activeSellerCentrePoll = null;
   let wakeSellerCentrePoll = null;
-  let lastSellerCentreListAt = null;
-  let pendingPollGapMs = 0;
-  let nextPollResumeAt = 0;
   let waitingRecovery = null;
   const providerAdapter = globalThis.OmnichatProviderAdapters?.get("shopee");
   if (!providerAdapter) throw new Error("Shopee provider adapter is unavailable.");
@@ -154,6 +151,10 @@
     pollingRefreshInFlight: false,
     sellerCentreChatOpenPromise: null,
   };
+  // Keep an unfinished catch-up across bridge repairs in the same document.
+  // A different surface or signed-in shop must start with a fresh clock.
+  if (state.surface !== currentSurface || !state.currentAccountId
+    || state.sellerCentrePollGap?.accountId !== state.currentAccountId) resetPollGap(null);
   state.surface ??= currentSurface;
   if (state.surface !== currentSurface) {
     if (state.sellerCentrePollingTimer != null) clearInterval(state.sellerCentrePollingTimer);
@@ -523,6 +524,7 @@
         state.sellerCentreListInitialized = false;
       }
       state.currentAccountId = nextId;
+      resetPollGap(null);
       observeSocket();
       state.loginRequest = null;
       state.accountsById.clear();
@@ -916,33 +918,31 @@
   };
 
   function resetPollGap(lastListAt) {
-    lastSellerCentreListAt = lastListAt;
-    pendingPollGapMs = 0;
-    nextPollResumeAt = 0;
+    state.sellerCentrePollGap = { accountId: state.currentAccountId, lastListAt, pendingMs: 0, retryAt: 0 };
   }
 
   // A resumed first page can miss conversations that moved off it while this
   // tab was suspended. Use the normal account sync and its durable checkpoint.
   function checkPollGap() {
     const now = Date.now();
-    const gap = lastSellerCentreListAt === null ? 0 : now - lastSellerCentreListAt;
-    lastSellerCentreListAt = now;
-    if (gap > SELLER_CENTRE_CATCHUP_GAP_MS) pendingPollGapMs = Math.max(gap, pendingPollGapMs);
-    if (!pendingPollGapMs || now < nextPollResumeAt || state.recoveryInFlight
+    const clock = state.sellerCentrePollGap;
+    const gap = clock.lastListAt === null ? 0 : now - clock.lastListAt;
+    clock.lastListAt = now;
+    if (gap > SELLER_CENTRE_CATCHUP_GAP_MS) clock.pendingMs = Math.max(gap, clock.pendingMs);
+    if (!clock.pendingMs || now < clock.retryAt || state.recoveryInFlight
       || !state.currentAccountId || !state.getTemplate) return;
     const launcher = sellerCentreChatLauncher();
     if (launcher && !sellerCentreChatIsOpen(launcher)) return;
     // A request may be skipped during worker cooldown. Keep it pending until
     // a scan commits, without starting another recovery on each poll.
-    nextPollResumeAt = now + SELLER_CENTRE_RESUME_RETRY_MS;
+    clock.retryAt = now + SELLER_CENTRE_RESUME_RETRY_MS;
     postLog("warn", "seller_centre_poll_resumed", "Seller Centre polling resumed after a gap. Requesting catch-up.", {
-      provider_account_id: state.currentAccountId, duration_ms: pendingPollGapMs,
+      provider_account_id: state.currentAccountId, duration_ms: clock.pendingMs,
     });
     post({ type: "seller_centre_poll_resumed", provider_account_id: state.currentAccountId });
   }
 
   const resetSellerCentreCapture = () => {
-    resetPollGap(null);
     state.sellerCentreCaptureEpoch += 1;
     // An observed summary is not a durable cursor. Let an unchanged list
     // rediscover unfinished captures after the page bridge is reattached.
@@ -1152,8 +1152,8 @@
   function startSellerCentrePolling() {
     if (!isBridgeActive() || !isSellerCentreSurface() || !state.listTemplate || state.sellerCentrePollingStarted) return;
     state.sellerCentrePollingStarted = true;
-    lastSellerCentreListAt = Date.now();
-    let lastAttemptAt = lastSellerCentreListAt;
+    state.sellerCentrePollGap.lastListAt ??= Date.now();
+    let lastAttemptAt = state.sellerCentrePollGap.lastListAt;
     let nextDelayLogAt = 0;
     const poll = () => {
       if (!isBridgeActive() || !state.listTemplate || state.pollingRefreshInFlight || state.recoveryInFlight) return;

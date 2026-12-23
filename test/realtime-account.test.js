@@ -1056,6 +1056,49 @@ test("Seller Centre catches up an unchanged first page after a stall and stops a
   bridge.dispose();
 });
 
+test("Seller Centre preserves missed polls and catch-up cooldown through same-shop bridge repairs", async () => {
+  const bridge = await pollingRetryBridge();
+  const requests = () => bridge.posts.filter(post => post.type === "seller_centre_poll_resumed");
+  await bridge.runIntervals();
+  bridge.advanceClock(120_000);
+  bridge.dispose();
+  bridge.reattach();
+  await bridge.runIntervals();
+  assert.equal(requests().length, 1, "repair must not hide the gap before the first successful list");
+  bridge.advanceClock(120_000);
+  bridge.reattach();
+  await bridge.runIntervals();
+  assert.equal(requests().length, 1, "a second gap cannot bypass the original cooldown");
+  bridge.reattach();
+  for (let i = 0; i < 4; i++) {
+    bridge.advanceClock(50_000);
+    await bridge.runIntervals();
+  }
+  assert.deepEqual(requests().map(request => request.provider_account_id), ["100000001", "100000001"]);
+  bridge.dispose();
+});
+
+test("Seller Centre drops a pending catch-up when a repaired tab switches shops", async () => {
+  const bridge = await pollingRetryBridge();
+  await bridge.runIntervals();
+  bridge.advanceClock(120_000);
+  await bridge.runIntervals();
+  bridge.dispose();
+  bridge.reattach();
+  await bridge.fetch("/api/v2/login/", { data: { shop_id: 200000002 } });
+  await bridge.fetch("/webchat/api/v1.2/mini/user/setting", {});
+  await bridge.fetch(retryListPath, []);
+  for (let i = 0; i < 7; i++) {
+    bridge.advanceClock(50_000);
+    await bridge.runIntervals();
+  }
+  assert.equal(bridge.state.currentAccountId, "200000002");
+  assert.ok(bridge.state.lastSuccessfulSellerCentrePollAt);
+  assert.deepEqual(bridge.posts.filter(post => post.type === "seller_centre_poll_resumed")
+    .map(request => request.provider_account_id), ["100000001"]);
+  bridge.dispose();
+});
+
 test("Seller Centre suppresses delayed catch-up during active sync and across shop changes", async () => {
   const bridge = await pollingRetryBridge();
   await bridge.runIntervals();
