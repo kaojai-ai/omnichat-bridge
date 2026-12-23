@@ -27,6 +27,7 @@ function harness({ provider = "line_oa", recoveryEnabled = false, tabOpen = true
   const calls = { created: 0, reloaded: 0, checked: 0, cleared: 0, polling: [], alarm: null, live: null, lives: {} };
   const stored = { config: {}, consent, serverInitialized: true, unattendedRecovery: recoveryEnabled };
   const globals = {
+    replyQueue: createReplyQueue(), providerPolicyTabIds: new Map(contexts.map(item => [item.key, tab.id])),
     readinessLogDetails, providerWatchdogFailures: new Map(), providerRepairAttempts: new Map(),
     providerTabCanSend: status => status?.healthy === true, autoStartSellerCentreTab: async () => {},
     refreshSendPrerequisites: async () => {},
@@ -42,7 +43,8 @@ function harness({ provider = "line_oa", recoveryEnabled = false, tabOpen = true
     providerRecoveryContexts: (contexts) => contexts,
     providerRecoveryRecord: () => record,
     providerChatTabs: async () => tabOpen && !redirected ? [tab, ...(alternativeHealthyTab ? [alternative] : [])] : [],
-    getTab: async (id) => tabOpen && id === tab.id ? tab : null,
+    getTab: async id => tabOpen && id === tab.id ? tab
+      : tabOpen && alternativeHealthyTab && id === alternative.id ? alternative : null,
     orderProviderTabs: (_adapter, tabs) => tabs,
     providerTabStatus: async (candidate) => { calls.checked++; if (missingBridge) return missingBridge === "timeout" ? { ok: false, provider_check_outcome: "unknown" } : null; if (candidate?.id === alternative.id) return { healthy: true, current_provider_account_id: activeShop, surface: "new-webchat", chat_open: true }; return { healthy, provider_polling_active: pollingAccounts.length > 0, provider_polling_account_ids: pollingAccounts, current_provider_account_id: activeShop, ...(chatOpen === null ? {} : { surface: "seller-centre", chat_open: chatOpen }) }; },
     pollingOwner: { select: async (_context, selected) => ({ tab: selected, status: await globals.providerTabStatus(selected) }) },
@@ -97,7 +99,7 @@ function harness({ provider = "line_oa", recoveryEnabled = false, tabOpen = true
     functionSource("ensureLiveConnection", "async function ensureAccountLiveConnection("),
     "const ensureProviderRecoveryTab = resolveProviderRecoveryTab;",
   ].join("\n"), runtime);
-  return { calls, run: () => runtime.runProviderHealthWatchdogOnce(), connect: () => runtime.ensureLiveConnection() };
+  return { calls, replyQueue: globals.replyQueue, run: () => runtime.runProviderHealthWatchdogOnce(), connect: () => runtime.ensureLiveConnection() };
 }
 
 for (const provider of ["line_oa", "shopee"]) {
@@ -371,6 +373,16 @@ test("Shopee prefers a healthy New Webchat over a working tracked mini-chat", as
   assert.equal(calls.created + calls.reloaded, 0);
 });
 
+test("Shopee keeps the current sender during a reply and promotes Webchat on the next idle check", async () => {
+  const { run, calls, replyQueue } = harness({ provider: "shopee", chatOpen: true, alternativeHealthyTab: true,
+    record: { tab_id: 42, state: "ready" } });
+  await replyQueue.run("shopee:account", run);
+  assert.equal(calls.live, null);
+  await new Promise(setImmediate);
+  await run();
+  assert.equal(calls.live.tabId, 43);
+});
+
 test("repeated timeouts reattach only while the shop is idle and the tab is unchanged", async () => {
   const tab = { id: 7, url: "https://seller.shopee.co.th/portal" };
   const adapter = { id: "shopee", matchesUrl: url => url === tab.url };
@@ -481,4 +493,26 @@ test("LINE polling restoration reuses verified shared-session access and bypasse
   assert.equal(options.shared_session, true);
   assert.equal(options.restorePolling, true);
   assert.equal(options.tab_id, 42);
+});
+
+test("upgrading a live Seller Centre bridge preserves pending work even when the old page clears it", async () => {
+  const pending = new Map([["chat", { latestId: "m2" }]]);
+  const state = { currentAccountId: "shop", pendingSellerCentreMessages: pending };
+  const scope = vm.createContext({
+    Map, invalidateBridgeVerification: () => {},
+    chrome: { scripting: { executeScript: async ({ func }) => [{ result: func() }] } },
+    window: { __omnichatRealtimeState: state,
+      __omnichatRealtimeBridgeControl: { dispose() { pending.clear(); return true; } } },
+  });
+  vm.runInContext(functionSource("retireProviderMainBridge", "async function retireProviderContentBridge"), scope);
+  await scope.retireProviderMainBridge(42);
+  assert.equal(pending.size, 0);
+  assert.equal(state.pendingSellerCentreMessages.get("chat").latestId, "m2");
+  scope.window.__omnichatRealtimeBridgeControl.dispose = () => {
+    state.currentAccountId = "other";
+    state.pendingSellerCentreMessages.clear();
+    return true;
+  };
+  await scope.retireProviderMainBridge(42);
+  assert.equal(state.pendingSellerCentreMessages.size, 0);
 });

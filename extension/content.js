@@ -25,6 +25,7 @@
   let firstUnreadyAt = null;
   const profilesByConversation = new Map();
   const routingByConversation = new Map();
+  const submittedRoutes = new Map();
   const ROUTE_RECHECK_MS = 5 * 60_000;
   const pendingOutbound = new Map();
   const pendingApiSends = new Map();
@@ -595,19 +596,18 @@
   }
 
   function rememberRoute(key, accountId, route) {
-    let entry = routingByConversation.get(key);
-    const previous = entry?.routing;
+    const previous = routingByConversation.get(key);
     if (previous && Date.parse(route.observed_at) < Date.parse(previous.observed_at)) return false;
     if (previous?.observed_at !== route.observed_at
       || Object.keys(route.fields).some(field => route.fields[field] !== previous.fields[field])) {
-      entry = { routing: { ...route, fields: { ...previous?.fields, ...route.fields } }, submitted: null };
-      routingByConversation.set(key, entry);
-      if (routingByConversation.size > 1_000) routingByConversation.delete(routingByConversation.keys().next().value);
+      routingByConversation.set(key, { ...route, fields: { ...previous?.fields, ...route.fields } });
+      submittedRoutes.delete(key);
     }
     if (providerAdapter.id !== "shopee" || !route.fields.to_id || accountId !== currentProviderAccountId) return false;
     const now = performance.now();
-    if (entry.submitted && now < entry.submitted.until) return false;
-    entry.submitted = { route, until: now + ROUTE_RECHECK_MS };
+    if (now < (submittedRoutes.get(key)?.until ?? 0)) return false;
+    submittedRoutes.set(key, { route, until: now + ROUTE_RECHECK_MS });
+    if (submittedRoutes.size > 1_000) submittedRoutes.delete(submittedRoutes.keys().next().value);
     return true;
   }
 
@@ -655,8 +655,8 @@
         // A late failure must not invalidate a newer submission for the same shop.
         for (const profile of profiles) {
           if (!profile.omnichat) continue;
-          const entry = routingByConversation.get(JSON.stringify([profile.provider_account_id, profile.conversation_id]));
-          if (entry?.submitted?.route === profile.omnichat.routing) entry.submitted = null;
+          const key = JSON.stringify([profile.provider_account_id, profile.conversation_id]);
+          if (submittedRoutes.get(key)?.route === profile.omnichat.routing) submittedRoutes.delete(key);
         }
       });
     }
@@ -678,7 +678,7 @@
         profilesByConversation.set(key, participant);
         if (profilesByConversation.size > 1_000) profilesByConversation.delete(profilesByConversation.keys().next().value);
       }
-      const observedRoute = routingByConversation.get(key)?.routing;
+      const observedRoute = routingByConversation.get(key);
       const messageRoute = message.omnichat?.routing;
       const routing = messageRoute && observedRoute && !observedRoute.fields.to_id
         ? { ...messageRoute, fields: { ...observedRoute.fields, ...messageRoute.fields } }
@@ -1263,7 +1263,7 @@
         const nextAccountId = event.data.current_provider_account_id ?? null;
         if (nextAccountId !== currentProviderAccountId) {
           realtimeMessageKeys.clear(providerAdapter.id);
-          for (const entry of routingByConversation.values()) entry.submitted = null;
+          submittedRoutes.clear();
         }
         currentProviderAccountId = nextAccountId;
       }

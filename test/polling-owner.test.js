@@ -78,3 +78,15 @@ test("watchdog promotion rechecks health and a routine poll cannot steal the own
   assert.equal((await owner.select(context, { id: 1 })).tab.id, 2);
   assert.deepEqual(events, ["save:1", "stop:1", "save:2"]);
 });
+
+test("a reply arriving during promotion prevents committing a new owner", async () => {
+  const { options, events, stored } = fixture();
+  let idle = true;
+  const owner = createPollingOwner({ ...options, beforeHandover: async () => { idle = false; } });
+  const context = { key: "shop" };
+  await owner.select(context, { id: 1 });
+  const result = await owner.select(context, { id: 2 }, { prefer: () => true, canSwitch: () => idle });
+  assert.equal(result, false);
+  assert.equal(stored.get("shop").tab_id, 1);
+  assert.deepEqual(events, ["save:1"]);
+});

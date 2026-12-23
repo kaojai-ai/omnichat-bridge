@@ -990,6 +990,25 @@ test("Shopee retries failed or skipped routes and suppresses only unchanged subm
   assert.equal(cached().length, 7);
 });
 
+test("evicting a submission marker keeps full Shopee routing on a later inbound message", async () => {
+  const bridge = contentBridge(undefined, { realShopeeParser: true });
+  await bridge.providerEvent({ type: "accounts_detected", accounts: [{ provider: "shopee", provider_account_id: "100" }] });
+  await bridge.providerEvent({ type: "provider_status", current_provider_account_id: "100" });
+  const fields = { to_id: "123", to_shop_id: "456", biz_id: "33" };
+  const profiles = Array.from({ length: 1001 }, (_, i) => ({
+    conversation_id: "chat-" + i, provider_account_id: "100", id: "123", omnichat: routingEnvelope(fields),
+  }));
+  await bridge.providerEvent({ type: "profiles_detected", profiles });
+  bridge.runtimeMessages.length = 0;
+  await bridge.providerEvent({ type: "realtime_event", body: { messages: [{
+    id: "first", conversation_id: "chat-0", from_id: "123", to_id: "222",
+    to_shop_id: "100", type: "text", content: { text: "hello" },
+  }] } });
+  assert.deepEqual(plain(queuedMessages(bridge)[0].omnichat.routing.fields), fields);
+  await bridge.providerEvent({ type: "profiles_detected", profiles: [profiles[0]] });
+  assert.equal(bridge.runtimeMessages.filter(message => message.type === "cache_profiles").length, 1);
+});
+
 test("forwards observed routing with messages and keeps it isolated by shop", async () => {
   const bridge = contentBridge();
   for (const [shop, buyer] of [["shop-1", "123"], ["shop-2", "456"]]) {

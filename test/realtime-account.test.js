@@ -1166,6 +1166,28 @@ test("Seller Centre retries capture after the durable queue rejects a batch", as
   assert.deepEqual(capturedRetryIds(bridge), ["m1", "m2", "m1", "m2"]);
 });
 
+for (const failure of ["history", "queue"]) {
+  test(`Seller Centre retries an unchanged summary after bridge repair following a ${failure} failure`, async () => {
+    const bridge = await pollingRetryBridge();
+    const history = [retryMessage("m1", 0), retryMessage("m2", 1)];
+    bridge.setResponse(retryListPath, [retryConversation("m2")]);
+    bridge.setResponse(retryHistoryPath, failure === "history" ? () => new Response("{}", { status: 503 }) : history);
+    bridge.setPollAcknowledgement(failure !== "queue");
+    await bridge.runIntervals();
+    assert.equal(bridge.state.pendingSellerCentreMessages.size, 1);
+    bridge.dispose();
+    bridge.reattach();
+    bridge.setResponse(retryHistoryPath, history);
+    bridge.setPollAcknowledgement(true);
+    await bridge.runIntervals();
+    assert.equal(bridge.checkpoint().conversations?.["retry-conversation"]?.message_id, "m2");
+    assert.equal(bridge.state.pendingSellerCentreMessages.size, 0);
+    await bridge.runIntervals();
+    assert.equal(bridge.requests.filter(path => path === retryHistoryPath).length, 2);
+    bridge.dispose();
+  });
+}
+
 test("Seller Centre paginates history back to the last captured message", async () => {
   const bridge = await pollingRetryBridge();
   bridge.setResponse(retryListPath, [retryConversation("m102")]);

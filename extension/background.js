@@ -1308,7 +1308,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         if (!context || !hasLocalConsent(stored[STORAGE.consent])) throw new Error("Provider account is not configured.");
         if (readAccountState(stored[STORAGE.status], context.key, {}).account_access_denied === true) return { polling_allowed: false, reason_code: "provider_access_denied" };
         const owner = await pollingOwner.select(context, _sender.tab);
-        if (owner.tab.id !== _sender.tab.id) return { polling_allowed: false };
+        if (!owner || owner.tab.id !== _sender.tab.id) return { polling_allowed: false };
       }
       verificationMs = Date.now() - startedAt;
       // Seller Centre checks ownership before fetching its list. Only a changed
@@ -2650,12 +2650,18 @@ async function runProviderHealthWatchdogOnce() {
           })
           : recovery.record;
         for (const item of matchingContexts) {
-          const owner = await pollingOwner.select(item, tab, {
-            // Only the watchdog can promote a verified receiver. Routine polls
-            // must not steal ownership back from an active socket.
+          // Changing receivers also changes the sender generation. Defer a
+          // voluntary switch while a reply is queued or being prepared.
+          const selectOwner = canSwitch => pollingOwner.select(item, tab, {
             prefer: adapter.id === "shopee" ? candidate => providerTabHealthy(candidate, adapter)
               && candidate.chat_open !== false : undefined,
+            canSwitch,
           });
+          const sender = providerPolicyTabIds.get(item.key);
+          const owner = adapter.id === "shopee" && sender != null && sender !== tab.id
+            ? await replyQueue.runIfIdle(item.key, selectOwner)
+            : await selectOwner();
+          if (!owner) continue;
           const pollingStatus = owner.status;
           const polling = adapter.id === "shopee"
             ? pollingStatus.current_provider_account_id === item.account.provider_account_id
@@ -4267,10 +4273,17 @@ async function retireProviderMainBridge(tabId) {
         || state?.acknowledgements?.size,
       );
       const control = window.__omnichatRealtimeBridgeControl;
+      // Older open pages clear pending work on disposal. Preserve only the
+      // unfinished summaries for the replacement in this same document.
       if (typeof control?.dispose === "function") {
+        const shop = state?.currentAccountId;
+        const pending = state?.pendingSellerCentreMessages;
+        const retry = shop && pending instanceof Map && pending.size ? new Map(pending) : null;
+        const disposed = Boolean(control.dispose(reason));
+        if (disposed && retry && state.currentAccountId === shop) state.pendingSellerCentreMessages = retry;
         return {
           hadRecovery,
-          disposed: Boolean(control.dispose(reason)),
+          disposed,
           source: typeof control.source === "string" ? control.source : null,
         };
       }

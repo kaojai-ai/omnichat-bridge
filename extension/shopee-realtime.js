@@ -944,6 +944,9 @@
   const resetSellerCentreCapture = () => {
     resetPollGap(null);
     state.sellerCentreCaptureEpoch += 1;
+    // An observed summary is not a durable cursor. Let an unchanged list
+    // rediscover unfinished captures after the page bridge is reattached.
+    for (const id of state.pendingSellerCentreMessages.keys()) state.latestMessageIdsByConversation.delete(id);
     state.pendingSellerCentreMessages.clear();
     state.lastSuccessfulSellerCentrePollAt = null;
     state.sellerCentreCaptureFailed = false;

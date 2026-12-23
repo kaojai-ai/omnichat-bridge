@@ -6,7 +6,7 @@ export function createPollingOwner({ load, save, tabs, verify, contextOf, before
   return {
     ownsTab: tabId => [...owners.values()].some(owner => owner.tab_id === tabId),
     isCurrent: (key, tabId, tabContext) => owners.get(key)?.tab_id === tabId && owners.get(key)?.tab_context === tabContext,
-    select(context, preferredTab, { prefer } = {}) {
+    select(context, preferredTab, { prefer, canSwitch } = {}) {
       if (selections.has(context.key)) return selections.get(context.key);
       const selection = (async () => {
         const previous = await load(context);
@@ -20,7 +20,9 @@ export function createPollingOwner({ load, save, tabs, verify, contextOf, before
           if (!status || tabContext !== contextOf(context, tab)) continue;
           if (prefer && !prefer(status)) continue;
           const owner = { tab_id: tab.id, tab_context: tabContext };
+          if (canSwitch && !canSwitch()) return false;
           if (previous?.tab_id && previous.tab_id !== tab.id) await beforeHandover(context, previous);
+          if (canSwitch && !canSwitch()) return false;
           if (tabContext !== contextOf(context, tab)) continue;
           if (owner.tab_id !== previous?.tab_id || owner.tab_context !== previous?.tab_context) await save(context, owner);
           owners.set(context.key, owner);
