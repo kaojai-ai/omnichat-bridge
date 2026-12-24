@@ -153,7 +153,7 @@ const TRANSLATIONS = {
     accountAccessDenied: "Chat access denied", accountAccessDeniedHint: "Click Sync to check access and reconnect this account.",
     accountOff: "Off", accountDelete: "Delete", accountsOff: "Accounts are off. Enable them in configuration to sync.",
     accountOffHint: "Sending, receiving and sync are off for this account.",
-    accountDeleteConfirm: name => `Delete configuration for ${name}? Saved messages and sync history will be kept.`,
+    accountDeleteConfirm: name => `Delete configuration and reset sync history for ${name}? Saved messages will be kept.`,
     forwardLogDescription: "Forward this level and above automatically.",
     language: "Language", subtitle: "Secured bridge to your server", beforeContinue: "Before you continue", configure: "Configure",
     review: "Review what leaves this browser.", privacyTitle: "Privacy and consent", privacyDescription: "What this extension transfers from this browser.",
@@ -182,7 +182,7 @@ const TRANSLATIONS = {
     accountAccessDenied: "ไม่มีสิทธิ์เข้าถึงแชต", accountAccessDeniedHint: "กดซิงค์เพื่อตรวจสอบสิทธิ์และเชื่อมต่อบัญชีนี้ใหม่",
     accountOff: "ปิด", accountDelete: "ลบ", accountsOff: "บัญชีปิดอยู่ เปิดใช้งานในการตั้งค่าเพื่อซิงค์",
     accountOffHint: "ปิดการส่ง รับ และซิงค์ข้อความของบัญชีนี้แล้ว",
-    accountDeleteConfirm: name => `ลบการตั้งค่าของ ${name} หรือไม่? ข้อความที่บันทึกและประวัติการซิงค์จะยังอยู่`,
+    accountDeleteConfirm: name => `ลบการตั้งค่าและรีเซ็ตประวัติการซิงค์ของ ${name} หรือไม่? ข้อความที่บันทึกไว้จะยังอยู่`,
     forwardLogDescription: "ส่งบันทึกระดับที่เลือกขึ้นไปโดยอัตโนมัติ",
     language: "ภาษา", subtitle: "เชื่อมต่อเซิร์ฟเวอร์อย่างปลอดภัย", beforeContinue: "ก่อนดำเนินการต่อ", configure: "ตั้งค่า", review: "ตรวจสอบข้อมูลที่จะออกจากเบราว์เซอร์นี้", privacyTitle: "ความเป็นส่วนตัวและความยินยอม", privacyDescription: "ข้อมูลที่ส่วนขยายนี้ส่งจากเบราว์เซอร์นี้",
     transfers: "ส่วนขยายนี้ส่ง", transfersRest: "ข้อความแชต ลิงก์สื่อ โปรไฟล์ผู้ซื้อ ID เวลา ป้ายชื่ออุปกรณ์ รหัสติดตั้ง และสถานะการเชื่อมต่อผู้ให้บริการไปยังเซิร์ฟเวอร์ที่คุณกำหนด", never: "ข้อมูลเข้าสู่ระบบ LINE ส่วนตัวจะอยู่ในโปรไฟล์ Chrome นี้", neverRest: "ข้อมูลนี้ใช้สำหรับเชื่อมต่อกับ LINE เท่านั้น", learnMore: "ดูข้อมูลเพิ่มเติมเกี่ยวกับส่วนขยายนี้ที่", consent: "ฉันเข้าใจและยินยอมให้ส่งข้อมูลนี้", continue: "ดำเนินการต่อ",
@@ -554,15 +554,12 @@ async function changeAccountConfiguration(account) {
   let failure = "";
   renderDashboard();
   try {
-    // Read the saved JSON so an account control preserves other saved settings.
-    const stored = await readStorage([STORAGE.config]);
-    const current = configOrEmpty(stored[STORAGE.config]);
-    const key = accountConfigKey(account);
-    const configured = current.accounts.find(candidate => accountConfigKey(candidate) === key);
-    if (!configured) return;
-    const accounts = current.accounts.filter(candidate => accountConfigKey(candidate) !== key);
-    const config = validateConfigFile({ ...current, accounts });
-    await writeStorage({ [STORAGE.config]: config });
+    const result = await chrome.runtime.sendMessage({
+      type: "delete_account_configuration",
+      key: accountConfigKey(account),
+    });
+    if (!result?.ok) throw new Error(result?.error ?? "Could not delete account configuration.");
+    const { config } = result;
     storedConfig = config;
     configInput.value = JSON.stringify(config, null, 2);
     await refreshStoredState();
