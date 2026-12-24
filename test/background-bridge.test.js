@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { findAccountConfig, historySyncSettings } from "../extension/lib/config.js";
 import { compareMessageCursor } from "../extension/lib/sync-state.js";
 
 const source = await readFile(new URL("../extension/background.js", import.meta.url), "utf8");
@@ -452,14 +453,14 @@ for (const provider of ['line_oa', 'shopee']) {
     const start = source.indexOf('  if (message?.type === "get_sync_state")');
     const end = source.indexOf('  if (message?.type === "discard_pending")', start);
     let state;
-    let history = null;
+    const config = { accounts: [] };
     const read = vm.runInNewContext(`(message => new Promise(resolve => {
       const respond = resolve;
       ${source.slice(start, end)}
     }))`, {
       Date: class extends Date { static now() { return now; } },
       exclusive: action => action(), getAccountScanState: async () => ({ state }),
-      STORAGE: {}, readStorage: async () => ({}), historySyncSettings: () => history,
+      STORAGE: { config: "config" }, readStorage: async () => ({ config }), findAccountConfig, historySyncSettings,
       historySinceMs: days => now - days * 24 * 60 * 60 * 1_000,
     });
     for (const watermark of ['2026-10-02T08:22:04.759Z', '2026-11-03T07:00:00.000Z', weekAgo, null, 'invalid']) {
@@ -471,7 +472,10 @@ for (const provider of ['line_oa', 'shopee']) {
       assert.equal(result.checkpoint.conversations, state.conversations);
       assert.equal(JSON.stringify(state), saved, 'read must not mark skipped history as durably complete');
     }
-    history = { days: 30, conversation_ids: ['chat'] };
+    config.history_days = 30;
+    config.accounts.push({ provider, provider_account_id: 'selected', history_days: 7 });
+    const selected = await read({ type: 'get_sync_state', provider, provider_account_id: 'selected' });
+    assert.equal(selected.history_days, 7);
     const explicit = await read({ type: 'get_sync_state', provider, provider_account_id: 'account' });
     assert.equal(explicit.history_days, 30);
     assert.equal(explicit.history_since_ms, now - 30 * 24 * 60 * 60 * 1_000);
@@ -494,7 +498,7 @@ for (const provider of ["line_oa", "shopee"]) {
       exclusive: action => { mutationQueueReads++; return action(); },
       PROVIDER_STATUS_RESPONSE_TIMEOUT_MS: Infinity,
       getAccountScanState: async () => { reads++; return { state: {} }; },
-      STORAGE: {}, readStorage: async () => ({}), readAccountState: (_state, _key, fallback) => fallback, historySyncSettings: () => null,
+      STORAGE: {}, readStorage: async () => ({}), readAccountState: (_state, _key, fallback) => fallback, findAccountConfig, historySyncSettings,
       accountContextFor: () => ({ key: "account" }), hasLocalConsent: () => true,
       pollingOwner: { select: async () => { selections++; return { tab: { id: ownerTabId } }; } },
     });

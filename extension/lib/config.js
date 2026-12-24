@@ -109,16 +109,14 @@ export function validateAccountConfig(value, version = CONFIG_VERSION) {
   };
 }
 
-export function historySyncSettings(value) {
+export function historySyncSettings(value, account) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const hasDays = Object.hasOwn(value, "history_days")
-    && value.history_days !== null
-    && value.history_days !== "";
+  const days = account?.history_days ?? value.history_days;
+  const hasDays = days != null && days !== "";
   const hasIds = Object.hasOwn(value, "history_conversation_ids")
     && value.history_conversation_ids != null;
   if (!hasDays && !hasIds) return null;
   if (!hasDays) throw new Error("history_days is required when history_conversation_ids is set.");
-  const days = value.history_days;
   if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > MAX_HISTORY_DAYS) {
     throw new Error(`history_days must be a whole number of days from 1 to ${MAX_HISTORY_DAYS}.`);
   }
@@ -159,7 +157,11 @@ export function validateConfigFile(value) {
       if (!Object.hasOwn(account, "provider") || typeof account.provider !== "string") return true;
       return isSupportedProvider(account.provider);
     })
-    .map((account) => validateAccountConfig(account, version));
+    .map((account) => {
+      const normalized = validateAccountConfig(account, version);
+      const history = historySyncSettings({ history_days: account.history_days });
+      return history ? { ...normalized, history_days: history.days } : normalized;
+    });
   const keys = accounts.map((account) => accountKey(account.provider, account.provider_account_id));
   if (new Set(keys).size !== keys.length) throw new Error("Configuration contains duplicate accounts.");
   const history = historySyncSettings(value);
