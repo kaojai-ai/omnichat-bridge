@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { accountOrigins, historySinceMs, validateConfigFile } from "../extension/lib/config.js";
+import { accountOrigins, findAccountConfig, historySinceMs, historySyncSettings, validateConfigFile } from "../extension/lib/config.js";
 
 test("accepts legacy v2 configurations with only commands_url", () => {
   const config = validateConfigFile({
@@ -273,4 +273,25 @@ test("provider adapter normalization retains the account's enabled choice", () =
     if (previous === undefined) delete globalThis.OmnichatProviderAdapters;
     else globalThis.OmnichatProviderAdapters = previous;
   }
+});
+
+test("account history overrides the default without changing other accounts", () => {
+  const shop = {
+    provider: "shopee",
+    provider_account_id: "123",
+    events_url: "https://collector.example.com/events",
+    api_url: "https://admin.example.com/api",
+    hmac_secret: "local-secret",
+  };
+  const file = {
+    version: 3,
+    accounts: [{ ...shop, history_days: 7 }, { ...shop, provider_account_id: "456" }],
+  };
+  const config = validateConfigFile(file);
+  assert.equal(historySyncSettings(config, findAccountConfig(config, shop)).days, 7);
+  assert.equal(historySyncSettings(config, config.accounts[1]), null);
+  const defaults = validateConfigFile({ ...file, history_days: 30, history_conversation_ids: ["chat"] });
+  assert.deepEqual(historySyncSettings(defaults, defaults.accounts[0]), { days: 7, conversation_ids: ["chat"] });
+  assert.equal(historySyncSettings(defaults, defaults.accounts[1]).days, 30);
+  assert.throws(() => validateConfigFile({ ...file, accounts: [{ ...shop, history_days: 367 }] }), /history_days/);
 });

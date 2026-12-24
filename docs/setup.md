@@ -98,9 +98,12 @@ and queued messages. It does not erase sync progress or restart a full history
 import. Requests for an account already syncing are coordinated with its current
 pass instead of starting duplicate scans.
 
-Optional top-level `history_days` is an integer from 1 to 366.
+Set `history_days` to an integer from 1 to 366. The top-level value sets
+the default for every account. An entry in `accounts` can override it.
+For a seven-day import on selected accounts only, omit the top-level value
+and add `"history_days": 7` to each selected account. Other accounts use normal sync.
 `history_conversation_ids`, when supplied, must contain unique nonempty strings
-and requires `history_days`. Historical capture remains provider-dependent.
+and requires top-level `history_days`. Historical capture remains provider-dependent.
 
 Saving/importing replaces the account list. Export includes HMAC secrets;
 keep it private and never commit real configuration. See the

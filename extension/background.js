@@ -1332,7 +1332,9 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         const stored = await readStorage([STORAGE.config]);
         let history = null;
         try {
-          history = historySyncSettings(stored[STORAGE.config]);
+          const config = stored[STORAGE.config];
+          const account = findAccountConfig(config, message);
+          history = historySyncSettings(config, account);
         } catch {
           history = null;
         }
