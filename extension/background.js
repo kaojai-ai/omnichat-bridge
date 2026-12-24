@@ -8,6 +8,7 @@ import { hasRegionalShopeePermission, reconcileRegionalShopeeScripts } from "./l
 import { withRequestTimeout } from "./lib/request-timeout.js";
 import { hmacHex, sha256Hex } from "./lib/crypto.js";
 import { accountConfigKey, accountKey, findAccountConfig, historySinceMs, historySyncSettings } from "./lib/config.js";
+import { validateConfigFile } from "./lib/config.js";
 import { buildConnectionHealth } from "./lib/connection-status.js";
 import {
   compareMessageCursor,
@@ -812,6 +813,30 @@ async function clearDeliveryRetryAlarmIfIdle() {
   if (!hasPending) await clearDeliveryRetryAlarm();
 }
 
+async function deleteAccountConfiguration(key) {
+  return serializeAccountStorage(async () => {
+    const fields = [STORAGE.scanState, STORAGE.status, STORAGE.targetCursor, STORAGE.lastResumeSyncAt];
+    const stored = await readStorage([STORAGE.config, ...fields]);
+    const current = stored[STORAGE.config];
+    if (!key || !current?.accounts?.some(account => accountConfigKey(account) === key)) {
+      throw new Error("Account configuration changed. Refresh and try again.");
+    }
+    if (accountSyncs.has(key)) throw new Error("Cancel sync before deleting this account.");
+    const accounts = current.accounts.filter(account => accountConfigKey(account) !== key);
+    const config = validateConfigFile({ ...current, accounts });
+    const writes = { [STORAGE.config]: config };
+    for (const field of fields) {
+      const state = stored[field];
+      if (state?.version !== 2 || !Object.hasOwn(state.accounts ?? {}, key)) continue;
+      const remaining = { ...state.accounts };
+      delete remaining[key];
+      writes[field] = { ...state, accounts: remaining };
+    }
+    await writeStorage(writes);
+    return config;
+  });
+}
+
 async function discardPending(providerAccountId, provider = "") {
   const { context, discarded, discardWatermark } = await serializeAccountStorage(async () => {
     const stored = await readStorage([
@@ -1362,6 +1387,14 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         respond({ ok: false, error: String(error) });
         if (polling) logCheckpoint("checkpoint_failed");
       }
+    );
+    return true;
+  }
+  if (message?.type === "delete_account_configuration") {
+    if (!_sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
+    void exclusive(() => deleteAccountConfiguration(message.key)).then(
+      config => respond({ ok: true, config }),
+      error => respond({ ok: false, error: error.message }),
     );
     return true;
   }
