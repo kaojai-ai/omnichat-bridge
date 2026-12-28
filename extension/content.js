@@ -1055,6 +1055,9 @@
         conversations_checked: message.conversations_checked,
         duration_ms: message.duration_ms,
         ...providerFailureDiagnostics(message),
+        ...(providerAdapter.id === "line_oa" && Number.isSafeInteger(message.diagnostics?.consecutive_failures)
+          && message.diagnostics.consecutive_failures > 0 && [10000, 30000, 60000, 120000, 300000].includes(message.diagnostics.retry_after_ms)
+          ? { consecutive_failures: message.diagnostics.consecutive_failures, retry_after_ms: message.diagnostics.retry_after_ms } : {}),
         request_id: message.request_id,
         provider_account_id: message.provider_account_id,
       });

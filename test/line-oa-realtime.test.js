@@ -36,14 +36,63 @@ test("LINE OA recovery waits for local persistence before completing", () => {
   assert.match(source, /post\(\{ type: "recovery_complete"/);
 });
 
-test("LINE OA replaces an existing polling interval before starting another", () => {
-  const start = source.indexOf("function start(");
-  const end = source.indexOf("\n  const listener", start);
-  assert.ok(start >= 0);
-  assert.ok(end > start);
-  assert.match(source.slice(start, end), /stopTimer\(\);/);
+test("LINE OA uses one polling timer across repeated syncs", async () => {
+  const bridge = createBridge({ chatCount: 0 });
+  try {
+    await bridge.sync();
+    await bridge.sync({ requestId: "second" });
+    assert.equal(bridge.intervalCount, 1);
+  } finally { bridge.dispose(); }
 });
 
+test("LINE OA pauses on 401 until account verification succeeds", async () => {
+  const expired = Object.assign(new Error("expired"), { providerDiagnostics: { http_status: 401 } });
+  let fail = true;
+  const bridge = createBridge({ chatCount: 0, beforeChatRequest() { if (fail) throw expired; } });
+  try {
+    assert.equal((await bridge.sync()).ok, false);
+    assert.equal(bridge.intervalCount, 0);
+    bridge.setAccountError(expired);
+    await bridge.detect();
+    assert.equal(bridge.intervalCount, 0);
+    fail = false;
+    bridge.setAccountError(null);
+    await bridge.detect();
+    assert.equal(bridge.intervalCount, 1);
+    bridge.tick();
+    await settleBridge();
+    assert.equal(bridge.posts.findLast(p => p.type === "recovery_complete").ok, true);
+  } finally { bridge.dispose(); }
+});
+
+test("LINE OA caps retry delays and successful manual Sync resets failures", async () => {
+  const bridge = createBridge({ checkpointError: "unavailable", chatCount: 0 });
+  const results = () => bridge.posts.filter(p => p.type === "recovery_complete");
+  try {
+    await bridge.sync();
+    bridge.setClock(5000);
+    for (const delay of [10000, 30000, 60000, 120000, 300000, 300000]) {
+      const count = results().length;
+      assert.equal(results().at(-1).diagnostics.retry_after_ms, delay);
+      assert.equal(results().at(-1).diagnostics.consecutive_failures, count);
+      bridge.advanceClock(delay - 1);
+      bridge.tick();
+      await settleBridge();
+      assert.equal(results().length, count);
+      bridge.advanceClock(1);
+      bridge.tick();
+      await settleBridge();
+      assert.equal(results().length, count + 1);
+    }
+    assert.equal(bridge.requests.length, 0);
+    bridge.setCheckpointError(null);
+    assert.equal((await bridge.sync({ requestId: "manual" })).ok, true);
+    bridge.setCheckpointError("unavailable");
+    bridge.tick();
+    await settleBridge();
+    assert.equal(results().at(-1).diagnostics.consecutive_failures, 1);
+  } finally { bridge.dispose(); }
+});
 
 function createBridge({ sendResponseBody, sendStatus = 200, sendNonJson = false, sendError = null, accountError = null, chatError = null, confirmError = null, uploadStatus = 200, uploadDelayMs = 0, uploadBody = { contentMessageToken: "upload-token" }, basicId = "@exampleoa", availableAccounts = null, chatCount = 2, chat1MessageCount = 2, chatLatestEventTimestamps = {}, beforeChatRequest = null, beforeMessageRequest = null, messagePages = null, chatPages = null, beforeAccountRequest = null, chatProfiles = {}, durableCheckpoints = new Map(), checkpointError = null, completionError = null, legacyCheckpointReply = false } = {}) {
   const origin = "https://chat.line.biz";
@@ -263,6 +312,7 @@ function createBridge({ sendResponseBody, sendStatus = 200, sendNonJson = false,
     durableCheckpoints,
     setCheckpointError(error) { checkpointError = error; },
     setCompletionError(error) { completionError = error; },
+    setClock(ms) { fixtureNow = ms; },
     advanceClock(ms) { fixtureNow = (fixtureNow ?? Date.now()) + ms; },
     advanceMonotonic(ms) { fixtureMonotonic += ms; },
     navigate(pathname) { window.location.pathname = pathname; },
@@ -1140,6 +1190,37 @@ test("LINE OA restores and continuously polls three accounts from one tab", asyn
   bridge.dispose();
 });
 
+test("a failed manual sync defers its queued poll without blocking the next account", async () => {
+  const availableAccounts = ["@first", "@second", "@third"].map(basicSearchId => ({ basicSearchId, botId: "bot-1" }));
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  let pause = false;
+  const bridge = createBridge({ availableAccounts, chatCount: 0, beforeChatRequest: async () => {
+    if (pause) await blocked;
+  } });
+  try {
+    bridge.setClock(5000);
+    for (const account of availableAccounts) startAccount(bridge, account.basicSearchId);
+    await settleBridge();
+    const before = bridge.posts.length;
+    const checkpoints = () => bridge.posts.slice(before).filter(p => p.type === "recovery_checkpoint");
+    pause = true;
+    bridge.tick();
+    await settleBridge();
+    startAccount(bridge, "@second", "manual");
+    bridge.setCheckpointError("unavailable");
+    release();
+    await settleBridge();
+    assert.ok(bridge.posts.some(p => p.type === "recovery_complete" && p.request_id === "manual" && !p.ok));
+    assert.deepEqual(checkpoints().map(p => p.provider_account_id), ["@first", "@second", "@third"]);
+    bridge.setCheckpointError(null);
+    bridge.advanceClock(10000);
+    bridge.tick();
+    await settleBridge();
+    assert.ok(checkpoints().some(p => p.provider_account_id === "@second" && p.request_id.startsWith("poll:")));
+  } finally { release(); bridge.dispose(); }
+});
+
 test("LINE OA scoped cancellation preserves other active and queued account polling", async () => {
   let release;
   const blocked = new Promise((resolve) => { release = resolve; });
@@ -1230,6 +1311,24 @@ test("LINE OA stalled recovery emits no synthetic activity and scoped cancellati
   bridge.dispose();
 });
 
+
+test("a failed checkpoint only backs off the affected LINE account", async () => {
+  const availableAccounts = ["@first", "@second"].map(basicSearchId => ({ basicSearchId, botId: "bot-1" }));
+  const bridge = createBridge({ availableAccounts, chatCount: 0, checkpointError: "unavailable" });
+  try {
+    bridge.setClock(5000);
+    startAccount(bridge, "@first");
+    await settleBridge();
+    bridge.setCheckpointError(null);
+    startAccount(bridge, "@second");
+    await settleBridge();
+    const before = bridge.posts.length;
+    bridge.tick();
+    await settleBridge();
+    assert.deepEqual(bridge.posts.slice(before).filter(p => p.type === "recovery_checkpoint")
+      .map(p => p.provider_account_id), ["@second"]);
+  } finally { bridge.dispose(); }
+});
 
 test("LINE access refresh removes revoked polling but preserves another account", async () => {
   const accounts = ["@first", "@second"].map((basicSearchId) => ({ basicSearchId, botId: "bot-1" }));

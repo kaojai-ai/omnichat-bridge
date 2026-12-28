@@ -133,7 +133,7 @@ const BRIDGE_PROTOCOL_VERSION = 14;
 // Fence replies from pre-upgrade scripts that remain in open pages.
 const BRIDGE_SOURCE = "omnichat-realtime-bridge-v4";
 // Bump only when the LINE page bridge interface becomes incompatible.
-const LINE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 10;
+const LINE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 11;
 // Bump when an open Shopee page must replace its main-world bridge.
 const SHOPEE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 8;
 const MAX_BATCH_MESSAGES = 500;
@@ -1324,8 +1324,8 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         provider_account_id: message.provider_account_id,
         request_id: message.request_id,
         reason_code: reasonCode,
-        stage,
-        verification_ms: verificationMs,
+        execution_stage: stage,
+        verification_ms: verificationMs ?? Date.now() - startedAt,
         ...(stage === "checkpoint_read" && verificationMs !== undefined
           ? { storage_ms: Date.now() - startedAt - verificationMs } : {}),
         duration_ms: Date.now() - startedAt,
@@ -2891,6 +2891,8 @@ function stopAccountLiveConnection(key, connection, reason = "provider_context_r
   void recordLog("info", "live", "local_cleanup", "Live channel closed after local context teardown.", {
     provider: connection.context?.account.provider, provider_account_id: connection.context?.account.provider_account_id,
     reason_code: reason,
+    reconnect_attempt: connection.reconnectAttempt,
+    open_duration_ms: connection.openedAt == null ? null : Date.now() - connection.openedAt,
   });
   connection.ticketController?.abort();
   clearTimeout(connection.ticketTimer);
@@ -2900,7 +2902,7 @@ function stopAccountLiveConnection(key, connection, reason = "provider_context_r
   clearInterval(connection.heartbeatTimer);
   clearTimeout(connection.leaderStatusTimer);
   connection.statusReporter?.close();
-  connection.socket?.close();
+  connection.socket?.close(1000);
 }
 
 function stopLiveConnection(reason = "configuration_or_consent_unavailable") {
@@ -3056,24 +3058,34 @@ async function sendConnectionStatus(socket, context) {
       }),
     });
   }
-  if (!connection.statusReporter.publish(status, key)) return;
-  scheduleLeaderStatusRefresh(context, socket);
-  const changed = connection.lastStatusKey !== stateKey;
-  if (!changed && Date.now() - (connection.lastReadinessLogAt ?? 0) < 5 * 60_000) return;
-  connection.lastStatusKey = stateKey;
-  connection.lastReadinessLogAt = Date.now();
-  void recordLog("info", "live", changed ? "readiness_changed" : "readiness_snapshot", "Live command channel readiness reported.", {
-    provider: context.account.provider,
-    provider_account_id: context.account.provider_account_id,
-    ...providerPolicyContexts.get(context.key)?.readinessDiagnostics,
-    ready: status.ready,
-    send_ready: status.send_ready,
-    send_reason_code: status.send_reason_code,
-    receive_ready: status.receive_ready,
-    receive_reason_code: status.receive_reason_code,
-    reason_code: status.reason_code,
-    readiness_grace_expires_at: status.readiness_grace_expires_at ?? null,
-  });
+  if (status.reason_code === "messages_pending" && status.ready && status.send_ready && status.receive_ready
+    && connection.lastStatusKey === statusPublishKey({ ...status, reason_code: "healthy" })) {
+    connection.statusReporter.deferPending(publish);
+    return;
+  }
+  publish();
+
+  function publish() {
+    if (socket.readyState !== WebSocket.OPEN || liveConnections.get(context.key)?.socket !== socket) return;
+    if (!connection.statusReporter.publish(status, key)) return;
+    scheduleLeaderStatusRefresh(context, socket);
+    const changed = connection.lastStatusKey !== stateKey;
+    if (!changed && Date.now() - (connection.lastReadinessLogAt ?? 0) < 5 * 60_000) return;
+    connection.lastStatusKey = stateKey;
+    connection.lastReadinessLogAt = Date.now();
+    void recordLog("info", "live", changed ? "readiness_changed" : "readiness_snapshot", "Live command channel readiness reported.", {
+      provider: context.account.provider,
+      provider_account_id: context.account.provider_account_id,
+      ...providerPolicyContexts.get(context.key)?.readinessDiagnostics,
+      ready: status.ready,
+      send_ready: status.send_ready,
+      send_reason_code: status.send_reason_code,
+      receive_ready: status.receive_ready,
+      receive_reason_code: status.receive_reason_code,
+      reason_code: status.reason_code,
+      readiness_grace_expires_at: status.readiness_grace_expires_at ?? null,
+    });
+  }
 }
 
 function scheduleKeepalive(context, socket) {
@@ -3240,7 +3252,7 @@ async function ensureAccountTransportConnection(context) {
         return;
       }
       clearTimeout(existing.handshakeTimer);
-      openedAt = Date.now();
+      openedAt = existing.openedAt = Date.now();
       existing.lastActivityAt = openedAt;
       existing.lastInboundAt = openedAt;
       existing.stableTimer = setTimeout(() => {
@@ -3274,6 +3286,7 @@ async function ensureAccountTransportConnection(context) {
         existing.statusReporter?.close();
         existing.statusReporter = null;
         existing.socket = null;
+        existing.openedAt = null;
         clearInterval(existing.heartbeatTimer);
         existing.heartbeatTimer = null;
         clearTimeout(existing.leaderStatusTimer);

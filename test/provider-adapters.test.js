@@ -41,6 +41,11 @@ test("LINE readiness accepts compatible revisions and rejects breaking interface
   control.combined_metadata_sync = true;
   control.bounded_message_ids = true;
   control.grace_classification = true;
+  control.compatibility_version = 10;
+  control.bridge_version = "line-oa-poll-13";
+  assert.equal((await status()).ready, false, "open 1.0.33 tabs need the polling fixes");
+  control.compatibility_version = Number(actual[1]);
+  control.bridge_version = "line-oa-poll-999";
   assert.equal((await status()).ready, true, "script revisions do not invalidate compatibility");
   control.compatibility_version += 1;
   assert.equal((await status()).ready, false, "breaking interfaces require reattachment");
