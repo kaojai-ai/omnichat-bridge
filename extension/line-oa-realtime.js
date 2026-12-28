@@ -2,7 +2,7 @@
   const SOURCE = "omnichat-realtime-bridge-v4";
   const BRIDGE_VERSION = "line-oa-poll-14";
   // Script revisions remain compatible unless the page bridge interface breaks.
-  const COMPATIBILITY_VERSION = 10;
+  const COMPATIBILITY_VERSION = 11;
   const CHAT_PAGE_LIMIT = 25;
   const PAGE_LIMIT = 100;
   const INITIAL_SYNC_MAX_CONVERSATIONS = 10;
@@ -967,11 +967,25 @@
     timer = null;
   }
 
+  function pollDue(id) {
+    const state = pollingAccounts.get(id);
+    return state && !accessDeniedAccounts.has(id) && Date.now() >= state.retryAt;
+  }
+
+  function nextQueuedSync() {
+    // A higher-priority manual sync may have changed the retry deadline since enqueue.
+    while (queuedSyncs.length) {
+      const request = queuedSyncs.shift();
+      if (!String(request.requestId).startsWith("poll:") || pollDue(request.providerAccountId)) return request;
+    }
+    return null;
+  }
+
   function finishPoll(poll) {
     if (activePoll !== poll) return;
     activePoll = null;
     if (disposed) return;
-    const next = queuedSyncs.shift();
+    const next = nextQueuedSync();
     if (next) startPoll(next);
     else postProviderStatus();
   }
@@ -1024,7 +1038,7 @@
       // Queue residence is not progress. Only actual phase/data events renew
       // recovery deadlines; scoped cancellation releases the next account.
       if (activePoll || queuedSyncs.length || disposed || !pollingAccounts.size) return;
-      const requests = [...pollingAccounts].filter(([id, state]) => !accessDeniedAccounts.has(id) && Date.now() >= state.retryAt).map(([id, state]) => ({
+      const requests = [...pollingAccounts].filter(([id]) => pollDue(id)).map(([id, state]) => ({
         requestId: `poll:${crypto.randomUUID()}`,
         providerAccountId: id,
         ...state,
@@ -1073,7 +1087,7 @@
       for (const request of interrupted) cancelAcknowledgements(reason, request.requestId);
     }
     if (!disposed && !activePoll) {
-      const next = queuedSyncs.shift();
+      const next = nextQueuedSync();
       if (next) startPoll(next);
     }
     postProviderStatus();

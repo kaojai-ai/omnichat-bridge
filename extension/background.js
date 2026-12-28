@@ -133,7 +133,7 @@ const BRIDGE_PROTOCOL_VERSION = 14;
 // Fence replies from pre-upgrade scripts that remain in open pages.
 const BRIDGE_SOURCE = "omnichat-realtime-bridge-v4";
 // Bump only when the LINE page bridge interface becomes incompatible.
-const LINE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 10;
+const LINE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 11;
 // Bump when an open Shopee page must replace its main-world bridge.
 const SHOPEE_MAIN_BRIDGE_COMPATIBILITY_VERSION = 8;
 const MAX_BATCH_MESSAGES = 500;

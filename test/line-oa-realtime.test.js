@@ -1190,6 +1190,37 @@ test("LINE OA restores and continuously polls three accounts from one tab", asyn
   bridge.dispose();
 });
 
+test("a failed manual sync defers its queued poll without blocking the next account", async () => {
+  const availableAccounts = ["@first", "@second", "@third"].map(basicSearchId => ({ basicSearchId, botId: "bot-1" }));
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  let pause = false;
+  const bridge = createBridge({ availableAccounts, chatCount: 0, beforeChatRequest: async () => {
+    if (pause) await blocked;
+  } });
+  try {
+    bridge.setClock(5000);
+    for (const account of availableAccounts) startAccount(bridge, account.basicSearchId);
+    await settleBridge();
+    const before = bridge.posts.length;
+    const checkpoints = () => bridge.posts.slice(before).filter(p => p.type === "recovery_checkpoint");
+    pause = true;
+    bridge.tick();
+    await settleBridge();
+    startAccount(bridge, "@second", "manual");
+    bridge.setCheckpointError("unavailable");
+    release();
+    await settleBridge();
+    assert.ok(bridge.posts.some(p => p.type === "recovery_complete" && p.request_id === "manual" && !p.ok));
+    assert.deepEqual(checkpoints().map(p => p.provider_account_id), ["@first", "@second", "@third"]);
+    bridge.setCheckpointError(null);
+    bridge.advanceClock(10000);
+    bridge.tick();
+    await settleBridge();
+    assert.ok(checkpoints().some(p => p.provider_account_id === "@second" && p.request_id.startsWith("poll:")));
+  } finally { release(); bridge.dispose(); }
+});
+
 test("LINE OA scoped cancellation preserves other active and queued account polling", async () => {
   let release;
   const blocked = new Promise((resolve) => { release = resolve; });
