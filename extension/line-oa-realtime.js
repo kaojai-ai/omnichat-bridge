@@ -1,6 +1,6 @@
 (() => {
   const SOURCE = "omnichat-realtime-bridge-v4";
-  const BRIDGE_VERSION = "line-oa-poll-13";
+  const BRIDGE_VERSION = "line-oa-poll-14";
   // Script revisions remain compatible unless the page bridge interface breaks.
   const COMPATIBILITY_VERSION = 10;
   const CHAT_PAGE_LIMIT = 25;
@@ -9,6 +9,7 @@
   const INITIAL_SYNC_MAX_MESSAGES_PER_CONVERSATION = 25;
   const INITIAL_SYNC_LOOKBACK_MS = 24 * 60 * 60 * 1_000;
   const POLL_INTERVAL_MS = 10_000;
+  const RETRY_DELAYS = [10_000, 30_000, 60_000, 120_000, 300_000];
   const REQUEST_TIMEOUT_MS = 20_000;
   const ACK_TIMEOUT_MS = 20_000;
   const SEND_CONFIRM_TIMEOUT_MS = 10_000;
@@ -182,6 +183,11 @@
     if (confirmedFailure) {
       metadataSessionEpoch += 1;
       providerCheckOutcome = "failed";
+      stopTimer();
+      // Keep registrations for revalidation, but discard queued automatic work.
+      for (let i = queuedSyncs.length - 1; i >= 0; i--) {
+        if (queuedSyncs[i].requestId.startsWith("poll:")) queuedSyncs.splice(i, 1);
+      }
       accessibleAccounts = [];
       lastSuccessfulPollAtByAccount.clear();
       accountAccessVerified = false;
@@ -230,6 +236,7 @@
         accountAccessVerified = true;
         sendVerifiedAt = new Date().toISOString();
         sendVerifiedMono = monotonicNow();
+        const resumed = providerCheckOutcome === "failed";
         providerCheckOutcome = "passed";
         accountMetadataEpoch = metadataSessionEpoch;
         const ids = new Set(accounts.map((account) => account.provider_account_id));
@@ -238,6 +245,13 @@
         }
         for (const id of pollingAccounts.keys()) {
           if (!ids.has(id)) cancelPolling("This LINE OA is not accessible to the signed-in user.", { providerAccountId: id });
+        }
+        if (resumed) {
+          for (const [id, state] of pollingAccounts) {
+            state.botId = accounts.find(account => account.provider_account_id === id)?.bot_id;
+            state.failures = state.retryAt = 0;
+          }
+          ensurePollingTimer();
         }
         postProviderStatus();
         return accounts;
@@ -908,6 +922,8 @@
       const watermark = new Date(bootstrap && !historyWindow && pendingIds.size === 0 ? bootstrapStartedAt : scanStartedAt).toISOString();
       await checkpointRequest("recovery_scan_complete", `${requestId}:complete`, providerAccountId, { watermark });
       if (!pollIsActive(generation)) return;
+      const state = pollingAccounts.get(providerAccountId);
+      if (state) state.failures = state.retryAt = 0;
       if (retryAccess) accessDeniedAccounts.delete(normalizeBasicId(providerAccountId));
       lastSuccessfulPollAtByAccount.set(normalizeBasicId(providerAccountId), new Date().toISOString());
       postProviderStatus();
@@ -930,8 +946,18 @@
         if (!pollingAccounts.size) stopTimer();
       }
       if (pollIsActive(generation)) {
+        const state = pollingAccounts.get(providerAccountId);
+        const diagnostics = failedOperationDiagnostics(error, "recovery");
+        if (state && providerCheckOutcome !== "failed" && error?.reason_code !== "superseded") {
+          state.failures = (state.failures ?? 0) + 1;
+          const delay = RETRY_DELAYS[Math.min(state.failures, RETRY_DELAYS.length) - 1];
+          state.retryAt = Date.now() + delay;
+          diagnostics.consecutive_failures = state.failures;
+          diagnostics.retry_after_ms = delay;
+        }
         postProviderStatus();
-        post({ type: "recovery_complete", request_id: requestId, provider_account_id: providerAccountId, ok: false, error: "LINE OA recovery failed.", diagnostics: failedOperationDiagnostics(error, "recovery") });
+        post({ type: "recovery_complete", request_id: requestId, provider_account_id: providerAccountId,
+          ok: false, error: "LINE OA recovery failed.", diagnostics });
       }
     }
   }
@@ -971,11 +997,12 @@
         diagnostics: failedOperationDiagnostics({ providerDiagnostics: { http_status: 403 } }, "recovery") });
       return;
     }
-    stopTimer();
     const previous = pollingAccounts.get(accountId);
     const account = {
       botId: value(botId) || previous?.botId || "",
       history: history === undefined ? previous?.history ?? null : history,
+      failures: previous?.failures ?? 0,
+      retryAt: previous?.retryAt ?? 0,
     };
     pollingAccounts.set(accountId, account);
     const request = { requestId, providerAccountId: accountId, ...account, refreshMetadata: refreshMetadata === true, retryAccess };
@@ -987,11 +1014,17 @@
         post({ type: "recovery_phase", request_id: requestId, provider_account_id: accountId, phase: "waiting_recovery" });
       }
     } else startPoll(request);
+    ensurePollingTimer();
+    postProviderStatus();
+  }
+
+  function ensurePollingTimer() {
+    if (timer || disposed || providerCheckOutcome === "failed" || !pollingAccounts.size) return;
     timer = setInterval(() => {
       // Queue residence is not progress. Only actual phase/data events renew
       // recovery deadlines; scoped cancellation releases the next account.
       if (activePoll || queuedSyncs.length || disposed || !pollingAccounts.size) return;
-      const requests = [...pollingAccounts].filter(([id]) => !accessDeniedAccounts.has(id)).map(([id, state]) => ({
+      const requests = [...pollingAccounts].filter(([id, state]) => !accessDeniedAccounts.has(id) && Date.now() >= state.retryAt).map(([id, state]) => ({
         requestId: `poll:${crypto.randomUUID()}`,
         providerAccountId: id,
         ...state,
@@ -1000,7 +1033,6 @@
       queuedSyncs.push(...requests);
       if (next) startPoll(next);
     }, POLL_INTERVAL_MS);
-    postProviderStatus();
   }
 
   function cancelPolling(reason, { notifyRequests = true, providerAccountId = "", requestId = "" } = {}) {

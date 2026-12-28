@@ -76,3 +76,31 @@ test('logging lifecycle disables alarm and aborts upload for every setup or priv
     stored[key]=true;
   }
 });
+
+test("checkpoint warnings group repeated failures by account and stage", () => {
+  let now = 0;
+  const filter = createDetectionLogFilter(() => now);
+  const warn = (stage, id = "first") => filter("warn", "recovery", "poll_checkpoint", {
+    provider: "line_oa", provider_account_id: id, request_id: String(now),
+    execution_stage: stage, duration_ms: now, reason_code: "checkpoint_failed",
+  });
+  assert.ok(warn("tab_verification"));
+  now++;
+  assert.equal(warn("tab_verification"), null);
+  assert.ok(warn("tab_verification", "second"));
+  assert.equal(warn("checkpoint_read").suppressed_count, 1);
+  now += 300000;
+  assert.ok(warn("checkpoint_read"));
+});
+
+test("automatic LINE errors retain first failure, changed cause and manual attempts", () => {
+  const filter = createDetectionLogFilter(() => 0);
+  const fail = (count, status, id = "poll:" + count) => filter("error", "provider", "recovery_failed", {
+    provider: "line_oa", provider_account_id: "first", request_id: id, http_status: status, consecutive_failures: count,
+  });
+  assert.ok(fail(1, 500));
+  assert.equal(fail(2, 500), null);
+  assert.ok(fail(3, 500, "manual"));
+  assert.equal(fail(4, 503).suppressed_count, 1);
+  assert.ok(fail(1, 503));
+});

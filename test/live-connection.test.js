@@ -36,7 +36,7 @@ function harness(overrides = {}) {
     constructor() { this.readyState = 0; this.listeners = {}; this.sent = []; sockets.push(this); }
     addEventListener(name, callback) { this.listeners[name] = callback; }
     send(data) { this.sent.push(JSON.parse(data)); }
-    close() { this.readyState = 3; this.listeners.close?.({ code: 1000, wasClean: true }); }
+    close(code) { this.closeCode = code; this.readyState = 3; this.listeners.close?.({ code: 1000, wasClean: true }); }
     open() { this.readyState = 1; this.listeners.open(); }
   }
   const globals = {
@@ -163,6 +163,54 @@ test("close diagnostics retain code and duration and status refresh respects ret
   timer.callback();
   await new Promise(setImmediate);
   assert.equal(h.calls(), 2);
+});
+
+test("only transient queue changes are deferred and socket close cancels the timer", async () => {
+  const timers = new Map();
+  let now = 0;
+  let status = { ready: false, reason_code: "seller_chat_bridge_unavailable" };
+  const logs = [];
+  const sent = [];
+  const socket = { readyState: 1, send: (data) => sent.push(JSON.parse(data)) };
+  const connection = { socket, lastStatusKey: null };
+  const start = source.indexOf("function statusPublishKey(status)");
+  const end = source.indexOf("function scheduleKeepalive(context, socket)");
+  const send = vm.runInNewContext(`(() => { ${source.slice(start, end)}; return sendConnectionStatus; })()`, { preemptAutomaticLogUpload: () => {},
+    providerPolicyContexts: new Map(), liveConnections: new Map([[account.key, connection]]),
+    WebSocket: { OPEN: 1 }, Date: { now: () => now }, connectionStatusSnapshot: async () => status,
+    createStatusReporter: options => createStatusReporter({ ...options, id: () => "report", setTimer: (fn, delay) => { timers.set(fn, delay); return fn; }, clearTimer: fn => timers.delete(fn) }),
+    scheduleLeaderStatusRefresh: () => {}, scheduleKeepalive: () => {},
+    recordLog: async (level, _area, event, _message, details) => logs.push({ level, event, details }),
+  });
+  const report = async (reason_code, fields = {}) => {
+    status = { ready: true, send_ready: true, receive_ready: true, sync_ready: true, reason_code, ...fields };
+    await send(socket, account);
+  };
+  const deferred = () => [...timers].find(([, delay]) => delay === 2000)?.[0];
+  await report("healthy");
+  await report("messages_pending");
+  assert.ok(deferred());
+  await report("healthy");
+  assert.equal(deferred(), undefined);
+  assert.equal(sent.length, 1);
+  await report("messages_pending");
+  const flush = deferred();
+  await report("messages_pending");
+  assert.equal(deferred(), flush);
+  timers.delete(flush);
+  flush();
+  await report("healthy");
+  await report("messages_pending");
+  await report("message_delivery_failed");
+  assert.equal(deferred(), undefined);
+  assert.deepEqual(sent.map(s => s.reason_code), ["healthy", "messages_pending", "healthy", "message_delivery_failed"]);
+  await report("healthy");
+  await report("messages_pending", { sync_ready: false });
+  assert.equal(sent.at(-1).sync_ready, false);
+  await report("healthy");
+  await report("messages_pending");
+  connection.statusReporter.close();
+  assert.equal(timers.size, 0);
 });
 
 test("readiness diagnostics publish changed states once without recording message content", async () => {
@@ -390,7 +438,10 @@ test("intentional stop is silent but clean remote closure remains a warning", as
   h.resolveTicket();
   await h.ensureAccountLiveConnection(account);
   h.sockets[0].open();
+  h.advance(450);
   h.stopLiveConnection();
+  assert.equal(h.sockets[0].closeCode, 1000);
+  assert.equal(h.logs.find(log => log.event === "local_cleanup").details.open_duration_ms, 450);
   assert.equal(h.logs.some(log => log.event === "disconnected"), false);
   await h.ensureAccountLiveConnection(account);
   h.sockets[1].open();

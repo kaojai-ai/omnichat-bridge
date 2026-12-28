@@ -299,13 +299,17 @@ export function readinessLogDetails(status, { provider, tabId, accountId, ready 
 export function createDetectionLogFilter(now = Date.now) {
   const observations = new Map();
   return (level, area, event, details) => {
-    if (level !== "info" || area !== "provider" || event !== "account_detected"
-      || !details.provider || !details.provider_account_id) return details;
-    const key = JSON.stringify([details.provider, details.provider_account_id]);
-    const fingerprint = JSON.stringify(sanitizeLogDetails(details));
+    const detection = level === "info" && area === "provider" && event === "account_detected";
+    const checkpoint = area === "recovery" && event === "poll_checkpoint" && details.reason_code === "checkpoint_failed";
+    const recovery = area === "provider" && event === "recovery_failed" && details.provider === "line_oa"
+      && String(details.request_id).startsWith("poll:") && details.consecutive_failures > 0;
+    if ((!detection && !checkpoint && !recovery) || !details.provider || !details.provider_account_id) return details;
+    const key = JSON.stringify([event, details.provider, details.provider_account_id]);
+    const fingerprint = JSON.stringify(detection ? sanitizeLogDetails(details)
+      : [details.execution_stage, details.failure_kind, details.http_status, details.error_name, details.timed_out]);
     const previous = observations.get(key);
     const at = now();
-    if (previous?.fingerprint === fingerprint && at - previous.at < 5 * 60_000) {
+    if ((!recovery || details.consecutive_failures > 1) && previous && previous.fingerprint === fingerprint && at - previous.at < 5 * 60_000) {
       previous.suppressed += 1;
       return null;
     }

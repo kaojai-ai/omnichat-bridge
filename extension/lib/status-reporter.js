@@ -5,6 +5,12 @@ export function createStatusReporter({ send, id = () => crypto.randomUUID(), set
   let acknowledgedKey = null;
   let timer = null;
   let closed = false;
+  let pendingTimer = null;
+  let deferred = null;
+  function cancelDeferred() {
+    if (pendingTimer !== null) clearTimer(pendingTimer);
+    pendingTimer = deferred = null;
+  }
   const delays = [1000, 2000, 4000, 8000, 16000, 30000];
   function cancelTimer() { clearTimer(timer); timer = null; }
   function transmit() {
@@ -30,7 +36,19 @@ export function createStatusReporter({ send, id = () => crypto.randomUUID(), set
     }, delays[pending.attempt]);
   }
   return {
+    // A changing queue must not keep pushing the first pending report back.
+    deferPending(publish) {
+      if (closed) return;
+      deferred = publish;
+      if (pendingTimer !== null) return;
+      pendingTimer = setTimer(() => {
+        const sendLatest = deferred;
+        pendingTimer = deferred = null;
+        sendLatest?.();
+      }, 2000);
+    },
     publish(status, key) {
+      cancelDeferred();
       if (closed || (!pending && key === acknowledgedKey) || key === pending?.key) return false;
       cancelTimer();
       pending = { key, attempt: 0, report: { ...status, report_id: id(), sequence: ++sequence } };
@@ -44,6 +62,6 @@ export function createStatusReporter({ send, id = () => crypto.randomUUID(), set
       else if (ack.retryable === false) { pending = null; cancelTimer(); }
       return true;
     },
-    close() { closed = true; pending = null; cancelTimer(); },
+    close() { closed = true; cancelDeferred(); pending = null; cancelTimer(); },
   };
 }
