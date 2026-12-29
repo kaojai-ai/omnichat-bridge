@@ -39,7 +39,7 @@ test("automatic LINE sync backs off, resets after success, and stops on rejected
     receipts: new Map(),
     active: () => !controller.signal.aborted,
     configured: async () => true,
-    changed() {}, chrome: { runtime: { sendMessage: async () => {} } },
+    heartbeat() {}, changed() {}, chrome: { runtime: { sendMessage: async () => {} } },
     requestLinePersonalAccess: () => { permissionRequests++; return Promise.resolve(true); },
     report: (...args) => statuses.push(args),
     setInterval: () => 0,
@@ -83,7 +83,7 @@ for (const manual of [false, true]) {
       ui: { reconnect, countdown: {}, connect: {}, disconnect: {} },
       active: (value) => context.session === value && !value.controller.signal.aborted,
       configured: async () => true,
-      changed() {}, report() {},
+      heartbeat() {}, changed() {}, report() {},
       chrome: { runtime: { sendMessage: async (message) => diagnostics.push(message.details.stage) } },
       setInterval: () => 0, clearInterval() {},
       setTimeout: (finish, delay) => {
@@ -142,7 +142,7 @@ test("a failed bulk capture replays the same poll before committing its checkpoi
   };
   const context = vm.createContext({
     active: () => !controller.signal.aborted, configured: async () => true,
-    changed() {}, report() {}, chrome: { runtime: { sendMessage: async () => {} } },
+    heartbeat() {}, changed() {}, report() {}, chrome: { runtime: { sendMessage: async () => {} } },
     queue: async (_, page) => {
       pages.push(Array.from(page, m => m.id));
       if (pages.length === 1) throw new Error("incomplete capture");
@@ -175,3 +175,93 @@ test("worker rejects the new diagnostic event, fallback retains sanitized failur
   assert.equal(details.request_id, "trace-1");
   assert.equal(emitted[1].level, "error");
 });
+
+test("quiet polls verify the sender without inventing inbound activity or changing the cursor", async () => {
+  let now = 1_000_000, stopped = false, probes = 0;
+  const revisions = [], commits = [];
+  const value = {
+    ready: true, bootstrapRequested: true, lastSuccessfulSyncAt: now - 60_000,
+    storage: {
+      get: async () => ({ revision: 10 }),
+      set: async (_, next) => { commits.push(next.revision); },
+    },
+    base: { profile: { mid: "owner" }, talk: {
+      getProfile: async () => { probes++; return { mid: "owner" }; },
+      sync: async ({ revision }) => {
+        revisions.push(revision);
+        if (revisions.length <= 2) {
+          now += 180_000;
+          throw new DOMException("deadline", "TimeoutError");
+        }
+        return { fullSyncResponse: { nextRevision: 11 } };
+      },
+    } },
+  };
+  const observations = [];
+  const context = vm.createContext({
+    session: value, Date: class extends Date { static now() { return now; } },
+    active: () => !stopped, configured: async () => true,
+    heartbeat() {}, changed() { observations.push(context.status()); }, report() {},
+    setTimeout(finish) { stopped = true; finish(); },
+  });
+  vm.runInContext(recovery + source.slice(source.indexOf("function status("), source.indexOf("async function account(")), context);
+  await context.poll(value);
+  assert.equal(probes, 2);
+  assert.deepEqual(revisions, [10, 10, 10]);
+  assert.deepEqual(commits, [11]);
+  for (const status of observations.slice(0, 2)) {
+    assert.ok(status.send_verified_at);
+    assert.equal(status.realtime_connected, false);
+    assert.equal(Date.parse(status.last_successful_poll_at_by_account.owner), 940_000);
+  }
+  assert.equal(observations[2].realtime_connected, true);
+});
+
+test("unattended recovery never blocks on Chrome's reload confirmation", () => {
+  let beforeUnload;
+  const session = { lastSuccessfulSyncAt: Date.now(), unattended: true };
+  const context = vm.createContext({
+    window: { addEventListener: (_, handler) => { beforeUnload = handler; } },
+    session, active: () => true,
+  });
+  vm.runInContext(source.slice(source.indexOf('window.addEventListener("beforeunload"'), source.indexOf('window.addEventListener("pagehide"')), context);
+  beforeUnload({ preventDefault: assert.fail });
+  session.unattended = false;
+  const event = { preventDefault() {} };
+  beforeUnload(event);
+  assert.equal(event.returnValue, true);
+});
+
+for (const scenario of ["early timeout", "wrong account", "probe failure", "backlog", "stopped"]) {
+  test(`idle verification fails closed on ${scenario}`, async () => {
+    let now = 1_000_000, probes = 0, stopped = false, retries = 0;
+    const value = {
+      ready: true, bootstrapRequested: true, capture: { backlog: scenario === "backlog" },
+      storage: { get: async () => ({ revision: 10 }), set: assert.fail },
+      base: { profile: { mid: "owner" }, talk: {
+        sync: async () => {
+          now += scenario === "early timeout" ? 400 : 180_000;
+          throw new DOMException("deadline", "TimeoutError");
+        },
+        getProfile: async () => {
+          probes++;
+          if (scenario === "probe failure") throw new Error("unavailable");
+          if (scenario === "stopped") stopped = true;
+          return { mid: scenario === "wrong account" ? "other" : "owner" };
+        },
+      } },
+    };
+    const context = vm.createContext({
+      session: value, Date: class extends Date { static now() { return now; } },
+      active: () => !stopped, configured: async () => true,
+      heartbeat() {}, changed() {}, report() {}, chrome: { runtime: { sendMessage: async () => {} } },
+    });
+    vm.runInContext(recovery, context);
+    context.waitAfterFailure = async () => { retries++; return true; };
+    await context.poll(value);
+    assert.equal(probes, ["early timeout", "backlog"].includes(scenario) ? 0 : 1);
+    assert.equal(retries, scenario === "stopped" ? 0 : 1);
+    assert.ok(!value.idleVerified);
+    assert.ok(!value.senderVerifiedAt);
+  });
+}
