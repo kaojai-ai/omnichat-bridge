@@ -19,11 +19,18 @@ export function recoveryDecision({ saved, pages, beat, now }) {
   if (pages.length !== 1) return "multiple_tabs";
   if (!beat || beat.tab !== pages[0].tabId || now - beat.at > 100_000) return "silent";
   if (beat.blocked) return "attention";
-  if (beat.stalledSince && now - beat.stalledSince >= 195_000) return "stale";
+  // Give the first retry a full long poll, including backoff. The original
+  // failure time survives retries, so repeated failures cannot extend this.
+  if (beat.stalledSince) return now - beat.stalledSince < 220_000 ? "working" : "stale";
   // A 180s long poll may have finished since the latest 20s heartbeat.
   // Judge poll age when sampled. Heartbeat silence is checked separately.
   if (beat.poll && beat.at - beat.poll <= 195_000) {
     return beat.capture?.backlog ? "catching_up" : "healthy";
+  }
+  // 180s sync plus the SDK's 30s identity check and scheduling margin.
+  // Idle is independent of the last completed poll and never advances it.
+  if (beat.senderVerifiedAt && !beat.capture?.backlog && now - beat.senderVerifiedAt < 220_000) {
+    return beat.idleVerified ? "idle" : "working";
   }
   if (now - beat.started < 195_000) return "working";
   // A single slow media page gets bounded grace. Retries cannot renew it.
@@ -77,7 +84,7 @@ export async function monitorPersonal(accounts, log, enabled, read = savedSessio
       });
       incident.reported = now;
     };
-    const settled = ["healthy", "catching_up", "paused"].includes(state);
+    const settled = ["healthy", "catching_up", "idle", "paused"].includes(state);
     const due = state !== "paused" && now - incident.reported >= (settled ? 5 : 15) * minute;
     if (changed || due) {
       await report(state, settled || state === "working" ? "info" : "warn");
@@ -87,7 +94,10 @@ export async function monitorPersonal(accounts, log, enabled, read = savedSessio
     if (repair && now >= incident.next && await enabled(id)) {
       const current = await read(scope);
       const latest = await find();
-      if (!await paused(id) && !(useSetup && !current.owner && current.paused) &&
+      const isPaused = await paused(id);
+      const latestBeat = (await chrome.storage.session.get(heartbeat))[heartbeat];
+      if (recoveryDecision({ saved, pages: latest, beat: latestBeat, now: Date.now() }) === state &&
+          !isPaused && !(useSetup && !current.owner && current.paused) &&
           current.signedIn && current.owner === saved.owner &&
           (state === "missing" ? !latest.length :
             latest.length === 1 && latest[0].documentId === pages[0].documentId)) {

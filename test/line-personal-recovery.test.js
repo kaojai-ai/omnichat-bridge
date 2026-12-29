@@ -88,3 +88,34 @@ test("a paused setup owner suppresses a signed-in account tab, including pause d
   }
   assert.deepEqual(events, ["personal_paused", "personal_missing"]);
 });
+
+test("a verified idle session and first retry get bounded grace without reporting a completed poll", () => {
+  const now = 1_000_000;
+  const decide = extra => recoveryDecision({ saved, pages: [page], now,
+    beat: { tab: 9, started: 1, at: now - 19000, poll: now - 262424, ...extra } });
+  assert.equal(decide({ stalledSince: now - 81773 }), "working");
+  assert.equal(decide({ stalledSince: now - 220000 }), "stale");
+  assert.equal(decide({ senderVerifiedAt: now - 10000 }), "working");
+  assert.equal(decide({ senderVerifiedAt: now - 10000, idleVerified: true }), "idle");
+  assert.equal(decide({ senderVerifiedAt: now - 220000 }), "stale");
+  assert.equal(decide({ senderVerifiedAt: now, capture: { backlog: true } }), "stale");
+  assert.equal(decide({ senderVerifiedAt: now, stalledSince: now - 230000 }), "stale");
+});
+
+test("a poll completing during the repair checks cancels a stale reload", async t => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const beat = { at: Date.now(), started: 1, tab: 9, poll: 1 };
+  globalThis.chrome = {
+    runtime: { getURL: () => page.documentUrl, getContexts: async () => [page] },
+    storage: { session: { get: async () => ({ "personalBeat:setup": { ...beat } }), set: async () => {} } },
+    tabs: { reload: assert.fail },
+  };
+  let checked = false;
+  await monitorPersonal([account], async () => {}, async () => {
+    checked = true;
+    beat.at = beat.poll = Date.now();
+    return true;
+  }, async scope => scope === "setup" ? saved : {}, async () => false);
+  assert.equal(checked, true);
+});

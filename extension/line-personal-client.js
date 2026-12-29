@@ -58,7 +58,8 @@ function connectPort() {
 }
 function changed() { try { port.postMessage({ kind: "provider_state_changed" }); } catch {} }
 async function configured(value = session) {
-  const stored = await readStorage([STORAGE.config, STORAGE.consent]);
+  const stored = await readStorage([STORAGE.config, STORAGE.consent, STORAGE.unattendedRecovery]);
+  if (value) value.unattended = stored[STORAGE.unattendedRecovery] === true;
   if (!value?.base.profile?.mid || !hasLocalConsent(stored[STORAGE.consent])) return undefined;
   return stored[STORAGE.config]?.accounts?.find((account) =>
     account.provider === "line_personal" && account.provider_account_id === value.base.profile.mid && account.enabled !== false);
@@ -67,12 +68,15 @@ function status() {
   const verified = Boolean(session?.ready && session.base.profile?.mid && active(session));
   const fresh = verified && Boolean(session.lastSuccessfulSyncAt)
     && Date.now() - session.lastSuccessfulSyncAt < 195_000 && !session.stalledSince;
+  // A profile check verifies the sender, never a successful inbound poll.
+  const canSend = verified && !session.stalledSince && !session.unconfigured
+    && session.senderVerifiedAt && Date.now() - session.senderVerifiedAt < 220_000;
   return {
     ok: verified, provider: "line_personal", account_access_verified: verified,
     current_provider_account_id: verified ? session.base.profile.mid : null,
     accessible_account_ids: verified ? [session.base.profile.mid] : [],
     realtime_connected: fresh, provider_check_outcome: verified ? "verified" : "unknown",
-    send_verified_at: fresh ? new Date().toISOString() : null,
+    send_verified_at: canSend ? new Date().toISOString() : null,
     last_provider_check_at: fresh ? new Date().toISOString() : null,
     last_successful_poll_at_by_account: active(session) && session.lastSuccessfulSyncAt
       ? { [session.base.profile.mid]: new Date(session.lastSuccessfulSyncAt).toISOString() } : {},
@@ -268,7 +272,26 @@ async function poll(value) {
           });
       }
       stage = "provider_poll";
-      const response = await value.base.talk.sync({ ...revisions, limit: 100 });
+      const pollStarted = Date.now();
+      let response;
+      try {
+        response = await value.base.talk.sync({ ...revisions, limit: 100 });
+      } catch (error) {
+        if (!active(value)) return;
+        // LINEJS aborts quiet /SYNC4 calls locally after 180s. Verify the
+        // signed-in identity independently before polling the same cursor again.
+        if (error?.name !== "TimeoutError" || Date.now() - pollStarted < 180_000
+            || value.stalledSince || value.capture?.backlog) throw error;
+        const profile = await value.base.talk.getProfile();
+        if (!active(value)) return;
+        if (!profile?.mid || profile.mid !== value.base.profile.mid) throw new Error("ACCOUNT_MISMATCH");
+        value.senderVerifiedAt = Date.now();
+        value.idleVerified = true;
+        report("LINE sign-in verified. Waiting for the next sync response.");
+        heartbeat();
+        changed();
+        continue;
+      }
       if (!active(value)) return;
       stage = "poll_batch_persist";
       const previousRevision = revisions.revision;
@@ -306,7 +329,11 @@ async function poll(value) {
       else value.stalledSince = null;
       Object.assign(revisions, next); // Advance only after queue acceptance and durable cursor storage.
       value.ready = true;
+      const recovering = !value.lastSuccessfulSyncAt || failures || Date.now() - value.lastSuccessfulSyncAt > 180_000;
       value.lastSuccessfulSyncAt = Date.now();
+      value.senderVerifiedAt = value.lastSuccessfulSyncAt;
+      value.idleVerified = false;
+      if (recovering) heartbeat();
       value.retryDelay = 2_000;
       failures = 0;
       value.failureTrace = undefined;
@@ -319,6 +346,8 @@ async function poll(value) {
       value.stalledSince ??= Date.now();
       value.failureTrace ??= globalThis.crypto?.randomUUID();
       value.ready = false;
+      value.senderVerifiedAt = null;
+      if (!failures) heartbeat();
       const loginRequired = stage === "provider_poll" && requiresNewLogin(error);
       failures++;
       const restart = failures >= 3;
@@ -492,6 +521,7 @@ async function start(value) {
     if (!active(value)) return;
     ui["delete-account"].hidden = false;
     value.ready = true;
+    value.senderVerifiedAt = Date.now();
     ui.authorization.hidden = true; ui.pin.textContent = "";
     ui.account.hidden = false; ui.name.textContent = profile.displayName || "LINE Personal"; ui.id.textContent = profile.mid;
     stage = "configuration";
@@ -502,6 +532,7 @@ async function start(value) {
     stage = "account registration";
     await account(); changed();
     stage = "sync";
+    heartbeat();
     return await poll(value);
   } catch (error) {
     if (active(value)) {
@@ -664,7 +695,8 @@ ui["delete-account"].addEventListener("click", () => {
 });
 ui.copy.addEventListener("click", () => { if (session?.base?.profile?.mid) void navigator.clipboard.writeText(session.base.profile.mid); });
 window.addEventListener("beforeunload", (event) => {
-  if (!active(session)) return;
+  // Unattended recovery must never wait on a browser confirmation.
+  if (!active(session) || session.unattended) return;
   if (Date.now() - (session.stalledSince || session.lastSuccessfulSyncAt || started) >= 195_000) return;
   event.preventDefault();
   event.returnValue = true;
@@ -678,6 +710,7 @@ function heartbeat() {
     || session?.unconfigured || ui.status.dataset.state === "error";
   void chrome.storage.session.set({ ["personalBeat:" + scope]: {
     tab: tab.id, at: Date.now(), started, blocked: Boolean(blocked), poll: poll ?? null,
+    senderVerifiedAt: session?.senderVerifiedAt, idleVerified: session?.idleVerified,
     progress: session?.progress, preparingSince: session?.preparingSince,
     stalledSince: session?.stalledSince, trace: session?.failureTrace, capture: capture ?? null,
   } }).catch(() => {});
